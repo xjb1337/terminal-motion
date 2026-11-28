@@ -9,78 +9,208 @@
   <link rel="stylesheet" href="styles.css">
   <script defer src="../node_modules/@xterm/xterm/lib/xterm.js"></script>
   <script defer src="../node_modules/@xterm/addon-fit/lib/addon-fit.js"></script>
-  <script defer src="animations.js"></script>
+  <script defer src="terminal-themes.js"></script>
+  <script defer src="terminal-search.js"></script>
+  <script defer src="command-palette.js"></script>
   <script defer src="renderer.js"></script>
 </head>
 <body>
   <header class="titlebar">
-    <div class="brand"><span class="brand-icon" aria-hidden="true">›_</span><span>Terminal Motion</span></div>
-    <nav class="views" aria-label="工作区">
-      <button type="button" id="gallery-view" aria-pressed="true">动画库</button>
-      <button type="button" id="terminal-view" aria-pressed="false">终端</button>
-    </nav>
+    <div class="titlebar-left">
+      <button type="button" id="toggle-sidebar" class="icon-btn" aria-label="切换侧栏" aria-expanded="true" title="切换侧栏 (Ctrl+B)">
+        <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">
+          <rect x="2" y="2.5" width="12" height="11" rx="2"/>
+          <line x1="6" y1="2.5" x2="6" y2="13.5"/>
+        </svg>
+      </button>
+      <div class="brand">
+        <span class="brand-icon" aria-hidden="true">›_</span>
+        <span>Terminal Motion</span>
+      </div>
+      <nav class="views" aria-label="工作区">
+        <button type="button" id="terminal-view" aria-pressed="true">终端<span id="session-count" class="count-pill" aria-hidden="true" hidden></span></button>
+        <button type="button" id="launchpad-view" aria-pressed="false">启动台<span id="cli-count" class="count-pill muted" aria-hidden="true" hidden></span></button>
+      </nav>
+    </div>
+    <div class="titlebar-right">
+      <button type="button" id="open-palette" class="palette-trigger" aria-label="命令面板">
+        <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+          <circle cx="7" cy="7" r="4.5"/>
+          <line x1="10.4" y1="10.4" x2="13.8" y2="13.8"/>
+        </svg>
+        <span>搜索项目 / 对话 / CLI</span>
+        <kbd class="keycap" aria-hidden="true">Ctrl K</kbd>
+      </button>
+    </div>
   </header>
 
-  <div class="workspace">
-    <aside class="sidebar">
-      <h2>动画预设</h2>
-      <nav id="presets" aria-label="动画预设"></nav>
-      <div class="sidebar-bottom"><span class="offline-dot" aria-hidden="true"></span>本地预览</div>
-    </aside>
-
-    <main id="gallery" class="gallery">
-      <div class="gallery-content">
-        <div class="intro">
-          <div>
-            <h1 id="preset-title">Pi</h1>
-            <p id="preset-description" class="description"></p>
-          </div>
-          <div class="run-area">
-            <button type="button" id="run-cli" class="button secondary" aria-describedby="availability"><span aria-hidden="true">›_</span> <span id="run-label">运行 Pi</span></button>
-            <span id="availability" class="availability" role="status"></span>
+  <div class="workspace" id="workspace">
+    <aside class="sidebar" id="sidebar">
+      <div class="sidebar-top">
+        <div class="sidebar-head">
+          <span>项目与对话</span>
+          <div class="sidebar-head-actions">
+            <button type="button" id="refresh-workspace" class="icon-btn mini" aria-label="刷新项目与历史对话" title="刷新项目与历史对话">↻</button>
+            <button type="button" id="add-project" class="icon-btn mini" aria-label="添加项目目录" title="添加项目目录">+</button>
           </div>
         </div>
-
-        <section class="preview" aria-labelledby="preview-title">
-          <header class="preview-bar">
-            <h2 id="preview-title"><span class="terminal-glyph" aria-hidden="true">›_</span> <span id="preview-filename">pi.motion</span></h2>
-            <span class="play-state"><span aria-hidden="true"></span><span id="play-state">播放中</span></span>
-          </header>
-          <div class="stage">
-            <div class="stage-grid" aria-hidden="true"></div>
-            <canvas id="motion-canvas" aria-hidden="true"></canvas>
-            <div class="stage-caption"><span id="effect-title"></span><span id="phase-title" class="phase-title"></span></div>
-          </div>
-          <div class="preview-footer">
-            <div class="preview-line"><span class="prompt" aria-hidden="true">❯</span><span id="phase-symbol" aria-hidden="true"></span><span id="phase-detail"></span></div>
-            <span id="timestamp" class="timestamp" aria-hidden="true"></span>
-          </div>
-          <div class="time-track" aria-hidden="true"><div id="time-fill"></div></div>
-        </section>
-
-        <section class="transport" aria-label="播放控制">
-          <div class="transport-buttons">
-            <button type="button" id="toggle-play" class="button primary"><span id="play-icon" aria-hidden="true"></span><span id="play-label">暂停</span></button>
-            <button type="button" id="replay" class="button secondary"><span class="replay-icon" aria-hidden="true">↻</span>重播</button>
-          </div>
-          <div class="speed-control"><span id="speed-label">速度</span><div id="speeds" class="segmented" role="group" aria-labelledby="speed-label"></div></div>
-        </section>
-        <section class="chapters" aria-labelledby="chapters-title">
-          <h2 id="chapters-title">跳到阶段</h2>
-          <div id="phases" class="phase-buttons"></div>
-        </section>
+        <input type="search" id="sidebar-filter" class="sidebar-search" placeholder="筛选项目或对话…" autocomplete="off" spellcheck="false" aria-label="筛选项目或对话">
       </div>
+
+      <div id="project-tree" class="project-tree" role="region" aria-label="项目与对话列表"></div>
+    </aside>
+
+    <main id="terminal" class="terminal-view">
+      <div class="terminal-header">
+        <div class="terminal-header-left">
+          <div id="active-project-chip" class="project-chip" title="当前项目">
+            <span id="active-project-name" class="project-chip-name">~</span>
+            <span id="active-project-branch" class="branch-badge" hidden></span>
+          </div>
+          <div id="session-list" class="session-list" role="group" aria-label="终端会话"></div>
+        </div>
+
+        <div class="terminal-actions">
+          <button id="new-conv-btn" class="button primary compact" type="button" popovertarget="new-conv-popover" title="新建对话或终端">
+            <span aria-hidden="true">+</span>
+            <span>新建对话</span>
+          </button>
+          <button id="term-search-btn" class="icon-btn compact" type="button" aria-label="搜索终端" title="搜索 (Ctrl+F)">
+            <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+              <circle cx="7" cy="7" r="4.5"/>
+              <line x1="10.4" y1="10.4" x2="13.8" y2="13.8"/>
+            </svg>
+          </button>
+          <button id="term-clear-btn" class="icon-btn compact" type="button" aria-label="清空屏幕" title="清空屏幕">
+            <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">
+              <path d="M3 4.5h10M5.5 4.5V3h5v1.5M4.5 4.5l.7 8.5h5.6l.7-8.5"/>
+            </svg>
+          </button>
+          <button id="appearance-btn" class="icon-btn compact" type="button" popovertarget="appearance-popover" aria-label="终端外观设置" title="主题与排版">
+            <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">
+              <circle cx="8" cy="8" r="5.5"/>
+              <path d="M8 2.5v11M8 2.5a5.5 5.5 0 0 1 0 11z" fill="currentColor" fill-opacity="0.22"/>
+            </svg>
+          </button>
+        </div>
+      </div>
+
+      <div id="terminal-status" role="status" class="terminal-status" hidden>
+        <span id="terminal-status-text"></span>
+        <div class="terminal-status-actions">
+          <button type="button" id="restart-session" class="button secondary mini" hidden>重启会话</button>
+          <button type="button" id="goto-launchpad-status" class="button secondary mini" hidden>返回启动台</button>
+        </div>
+      </div>
+
+      <div class="terminal-stage">
+        <div id="search-bar" class="search-bar" hidden>
+          <input type="search" id="search-input" class="search-input" placeholder="搜索终端内容…" autocomplete="off" spellcheck="false" aria-label="搜索终端内容">
+          <span id="search-count" class="search-count">0/0</span>
+          <button type="button" id="search-prev" class="icon-btn compact" aria-label="上一个匹配" title="上一个 (Shift+Enter)">↑</button>
+          <button type="button" id="search-next" class="icon-btn compact" aria-label="下一个匹配" title="下一个 (Enter)">↓</button>
+          <button type="button" id="search-close" class="icon-btn compact" aria-label="关闭搜索" title="关闭 (Esc)">×</button>
+        </div>
+
+        <div id="terminals" class="terminals"></div>
+
+        <div id="terminal-empty" class="terminal-empty">
+          <div class="empty-card">
+            <div class="empty-project-row">
+              <span id="empty-project-name" class="empty-project-name">~</span>
+              <span id="empty-project-branch" class="branch-badge" hidden></span>
+            </div>
+            <p class="empty-subtitle">选择 AI CLI 开启新对话，或从左侧点击历史记录直接续聊。</p>
+            <div id="empty-cli-actions" class="empty-actions"></div>
+            <div id="empty-shell-actions" class="empty-shell-row"></div>
+          </div>
+        </div>
+      </div>
+
+      <footer class="terminal-statusbar" aria-label="终端状态栏">
+        <div class="statusbar-left">
+          <span id="status-cwd" class="status-item mono" title="">~</span>
+          <span id="status-branch" class="status-item branch" hidden></span>
+          <span id="status-target" class="status-item" hidden></span>
+        </div>
+        <div class="statusbar-right">
+          <span id="status-dims" class="status-item mono" hidden></span>
+          <span id="status-theme" class="status-item">Graphite</span>
+          <span id="status-font" class="status-item mono">14px</span>
+        </div>
+      </footer>
     </main>
 
-    <main id="terminal" class="terminal-view" hidden>
-      <div class="terminal-header">
-        <div id="session-list" class="session-list" role="group" aria-label="终端会话"></div>
-        <button id="new-shell" class="button secondary" type="button"><span aria-hidden="true">+</span> PowerShell</button>
+    <main id="launchpad" class="launchpad" hidden>
+      <div class="launchpad-content">
+        <header class="launchpad-header">
+          <div>
+            <div class="launchpad-title-row">
+              <h1>CLI 启动台</h1>
+              <span id="launchpad-summary" class="summary-pill">检测中…</span>
+            </div>
+            <p class="launchpad-subtitle">管理本机 AI 编程 CLI：一键启动、续聊上次对话，或直接在内置终端透明安装与更新。</p>
+          </div>
+          <div class="launchpad-controls">
+            <button type="button" id="launchpad-pick-project" class="button secondary compact" title="选择启动时的目标项目目录">
+              <span aria-hidden="true">⌂</span>
+              <span id="launchpad-project-label">~</span>
+            </button>
+            <button type="button" id="refresh-catalog" class="button secondary compact">刷新检测</button>
+          </div>
+        </header>
+
+        <div class="launchpad-filters" role="group" aria-label="CLI 筛选">
+          <button type="button" class="filter-pill" data-filter="all" aria-pressed="true">全部</button>
+          <button type="button" class="filter-pill" data-filter="installed" aria-pressed="false">已安装</button>
+          <button type="button" class="filter-pill" data-filter="missing" aria-pressed="false">未安装</button>
+        </div>
+
+        <section id="cli-grid" class="cli-grid" aria-label="AI CLI 列表"></section>
       </div>
-      <div id="terminal-status" role="status" class="terminal-status" hidden></div>
-      <div id="terminals" class="terminals"></div>
-      <p id="terminal-empty" class="terminal-empty">打开 PowerShell 或从动画库启动 AI CLI。</p>
     </main>
   </div>
+
+  <!-- Anchored Popover: New Conversation / Terminal -->
+  <div id="new-conv-popover" popover="auto" class="anchored-popover conv-popover">
+    <div id="new-conv-list" class="popover-body"></div>
+  </div>
+
+  <!-- Anchored Popover: Terminal Appearance -->
+  <div id="appearance-popover" popover="auto" class="anchored-popover appearance-popover">
+    <div class="popover-section">
+      <div class="popover-label">配色主题</div>
+      <div id="theme-list" class="theme-grid"></div>
+    </div>
+    <div class="popover-section">
+      <div class="popover-label">字号</div>
+      <div class="popover-row">
+        <button id="font-dec" class="button secondary mini" type="button" aria-label="缩小字号">−</button>
+        <button id="font-reset" class="font-size-readout" type="button" title="重置为 14px">14px</button>
+        <button id="font-inc" class="button secondary mini" type="button" aria-label="放大字号">+</button>
+      </div>
+    </div>
+    <div class="popover-section">
+      <div class="popover-label">行高</div>
+      <div id="line-height-list" class="segmented full"></div>
+    </div>
+  </div>
+
+  <!-- Native Modal Command Palette -->
+  <dialog id="command-palette" class="palette-dialog" closedby="any" aria-label="命令面板">
+    <div class="palette-box">
+      <div class="palette-header">
+        <span class="palette-glyph" aria-hidden="true">›</span>
+        <input type="text" id="palette-input" class="palette-input" placeholder="搜索项目、历史对话、AI CLI、Shell 或主题…" autocomplete="off" spellcheck="false" aria-label="搜索命令">
+        <button type="button" id="palette-close" class="icon-btn compact" aria-label="关闭命令面板">×</button>
+      </div>
+      <div id="palette-list" class="palette-list" role="listbox" aria-label="命令列表"></div>
+      <div class="palette-footer">
+        <span><kbd class="keycap">↑↓</kbd> 选择</span>
+        <span><kbd class="keycap">Enter</kbd> 执行</span>
+        <span><kbd class="keycap">Esc</kbd> 关闭</span>
+      </div>
+    </div>
+  </dialog>
 </body>
 </html>

@@ -1,28 +1,87 @@
 const $ = (id) => document.getElementById(id);
 const motionPreference = matchMedia('(prefers-reduced-motion: reduce)');
-const canvas = $('motion-canvas');
-const context = canvas.getContext('2d');
-const speeds = [.5, 1, 1.5, 2];
-const inputEventLimit = 64 * 1024;
-const outputAckWatermark = 64 * 1024;
-const presetButtons = new Map();
-const speedButtons = new Map();
-let phaseButtons = [];
-let preset = presets.find(({ id }) => localStorage.getItem('motion-preset') === id) || presets[0];
-let speed = Number(localStorage.getItem('motion-speed'));
-if (!speeds.includes(speed)) speed = 1;
-let elapsed = 0;
-let phase = -1;
-let previousTime;
-let frame;
-let lastPaint = 0;
-let playing = !motionPreference.matches;
-let availability;
-let availabilityPending;
+
+const inputEventLimit = 65536;
+const outputAckWatermark = 32 * 1024;
+const maxSessions = 8;
+const minFontSize = 11;
+const maxFontSize = 22;
+
+let catalog = [];
+let availableShells = [];
+let homeDir = '';
+let historyConversations = [];
+let discoveredProjects = [];
+let gitBranches = {};
+
+let savedProjects = loadJson('motion-projects', []);
+let hiddenProjects = new Set(loadJson('motion-hidden-projects', []).map((item) => item.toLowerCase()));
+let activeProject = localStorage.getItem('motion-active-project') || '';
+let sidebarCollapsed = localStorage.getItem('motion-sidebar-collapsed') === '1';
+let launchpadFilter = 'all';
+let sidebarFilter = '';
+let initialViewResolved = false;
+
+const savedFontSize = Number(localStorage.getItem('motion-font-size'));
+let fontSize = Number.isInteger(savedFontSize) && savedFontSize >= minFontSize && savedFontSize <= maxFontSize ? savedFontSize : 14;
+let activeTheme = TERMINAL_THEMES.find((t) => t.id === localStorage.getItem('motion-theme')) || TERMINAL_THEMES[0];
+let activeLineHeight = LINE_HEIGHTS.find((l) => l.id === localStorage.getItem('motion-line-height')) || LINE_HEIGHTS[1];
+
+const expandedProjects = new Set();
+const sessions = new Map();
+let sessionCounter = 0;
+let active;
+
+function loadJson(key, fallback) {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(key) || 'null');
+    return parsed ?? fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function saveProjectsState() {
+  localStorage.setItem('motion-projects', JSON.stringify(savedProjects.slice(0, 24)));
+  localStorage.setItem('motion-hidden-projects', JSON.stringify(Array.from(hiddenProjects).slice(0, 40)));
+}
+
+function normalizeKey(dirPath) {
+  return (dirPath || '').replace(/[\\/]+$/, '').toLowerCase();
+}
+
+function shortDirName(fullPath) {
+  if (!fullPath) return '~';
+  if (homeDir && normalizeKey(fullPath) === normalizeKey(homeDir)) return '~';
+  const cleaned = fullPath.replace(/[\\/]+$/, '');
+  const parts = cleaned.split(/[\\/]/);
+  return parts.at(-1) || fullPath;
+}
+
+function formatRelativeTime(ts) {
+  if (!ts) return '';
+  const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+  if (diffSec < 60) return '刚刚';
+  if (diffSec < 3600) return `${Math.floor(diffSec / 60)}分前`;
+  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}时前`;
+  if (diffSec < 86400 * 7) return `${Math.floor(diffSec / 86400)}天前`;
+  const d = new Date(ts);
+  return `${d.getMonth() + 1}/${d.getDate()}`;
+}
+
+function hexToRgbTuple(hex) {
+  const clean = hex.replace('#', '');
+  if (clean.length !== 6) return '154, 239, 209';
+  return [
+    parseInt(clean.slice(0, 2), 16),
+    parseInt(clean.slice(2, 4), 16),
+    parseInt(clean.slice(4, 6), 16),
+  ].join(', ');
+}
 
 function textSpan(className, text) {
   const span = document.createElement('span');
-  span.className = className;
+  if (className) span.className = className;
   span.textContent = text;
   return span;
 }
@@ -35,160 +94,653 @@ function button(text, onClick) {
   return element;
 }
 
-for (const item of presets) {
-  const entry = button('', () => selectPreset(item));
-  entry.className = 'preset';
-  entry.style.setProperty('--preset-color', item.color);
-  const mark = textSpan('preset-mark', item.mark);
-  mark.setAttribute('aria-hidden', 'true');
-  const name = textSpan('preset-text', '');
-  name.append(textSpan('preset-name', item.name), textSpan('preset-effect', item.effect));
-  entry.append(mark, name);
-  presetButtons.set(item.id, entry);
-  $('presets').append(entry);
+function closePopover(id) {
+  const el = $(id);
+  if (el && typeof el.hidePopover === 'function') {
+    try { el.hidePopover(); } catch { /* already closed */ }
+  }
 }
 
-for (const rate of speeds) {
-  const entry = button(`${rate}×`, () => {
-    speed = rate;
-    localStorage.setItem('motion-speed', String(rate));
-    showSpeed();
+function getCliById(cliId) {
+  return catalog.find((item) => item.id === cliId);
+}
+
+function getGitBranch(dirPath) {
+  if (!dirPath) return '';
+  return gitBranches[dirPath] || gitBranches[normalizeKey(dirPath)] || '';
+}
+
+function getAllProjects() {
+  const map = new Map();
+  const add = (dirPath, meta = {}) => {
+    if (!dirPath) return;
+    const key = normalizeKey(dirPath);
+    if (!meta.force && hiddenProjects.has(key)) return;
+    const existing = map.get(key);
+    if (existing) {
+      existing.pinned = existing.pinned || Boolean(meta.pinned);
+      existing.manual = existing.manual || Boolean(meta.manual);
+      existing.lastActive = Math.max(existing.lastActive || 0, meta.lastActive || 0);
+    } else {
+      map.set(key, {
+        path: dirPath,
+        key,
+        pinned: Boolean(meta.pinned),
+        manual: Boolean(meta.manual),
+        lastActive: meta.lastActive || 0,
+      });
+    }
+  };
+
+  for (const item of savedProjects) {
+    if (item && typeof item.path === 'string') {
+      add(item.path, { pinned: item.pinned, manual: true, lastActive: item.lastActive || 0 });
+    }
+  }
+  for (const item of discoveredProjects) {
+    add(item.path, { lastActive: item.lastActive || 0 });
+  }
+  for (const session of sessions.values()) {
+    if (session.cwd) add(session.cwd, { force: true, lastActive: Date.now() });
+  }
+  if (activeProject) add(activeProject, { force: true });
+  if (homeDir) add(homeDir, { force: true });
+
+  return Array.from(map.values()).sort((a, b) => {
+    if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
+    const aActive = a.key === normalizeKey(activeProject);
+    const bActive = b.key === normalizeKey(activeProject);
+    if (aActive !== bActive) return aActive ? -1 : 1;
+    if (b.lastActive !== a.lastActive) return b.lastActive - a.lastActive;
+    return shortDirName(a.path).localeCompare(shortDirName(b.path));
   });
-  speedButtons.set(rate, entry);
-  $('speeds').append(entry);
 }
 
-function showSpeed() {
-  for (const [rate, entry] of speedButtons) entry.setAttribute('aria-pressed', String(rate === speed));
+function setActiveProject(dirPath, { expand = true } = {}) {
+  if (!dirPath) return;
+  const key = normalizeKey(dirPath);
+  hiddenProjects.delete(key);
+  activeProject = dirPath;
+  localStorage.setItem('motion-active-project', dirPath);
+  const existing = savedProjects.find((item) => normalizeKey(item.path) === key);
+  if (existing) {
+    existing.lastActive = Date.now();
+  } else {
+    savedProjects.unshift({ path: dirPath, pinned: false, lastActive: Date.now() });
+  }
+  saveProjectsState();
+  if (expand) expandedProjects.add(key);
+  syncProjectHeaders();
+  renderProjectTree();
+  refreshGitBranches([dirPath]);
 }
 
-function showAvailability() {
-  const installed = availability?.[preset.id];
-  $('run-cli').disabled = !installed;
-  $('availability').textContent = installed ? `已检测到 ${preset.command}` :
-    availability ? `未检测到 ${preset.command}` : '正在检测 CLI…';
+function togglePinProject(dirPath) {
+  const key = normalizeKey(dirPath);
+  const existing = savedProjects.find((item) => normalizeKey(item.path) === key);
+  if (existing) {
+    existing.pinned = !existing.pinned;
+  } else {
+    savedProjects.unshift({ path: dirPath, pinned: true, lastActive: Date.now() });
+  }
+  saveProjectsState();
+  renderProjectTree();
 }
 
-function refreshAvailability() {
-  if (availabilityPending) return availabilityPending;
-  availabilityPending = window.motion.availability().then((result) => {
-    availability = result;
-  }).catch(() => {
-    availability = {};
-  }).finally(() => {
-    availabilityPending = undefined;
-    showAvailability();
-  });
-  return availabilityPending;
+function removeProject(dirPath) {
+  const key = normalizeKey(dirPath);
+  if (homeDir && key === normalizeKey(homeDir)) return;
+  savedProjects = savedProjects.filter((item) => normalizeKey(item.path) !== key);
+  hiddenProjects.add(key);
+  saveProjectsState();
+  if (normalizeKey(activeProject) === key) {
+    const next = getAllProjects()[0];
+    activeProject = next?.path || homeDir;
+    localStorage.setItem('motion-active-project', activeProject);
+  }
+  syncProjectHeaders();
+  renderProjectTree();
 }
 
-function selectPreset(item) {
-  preset = item;
-  elapsed = 0;
-  previousTime = undefined;
-  phase = -1;
-  localStorage.setItem('motion-preset', item.id);
-  document.documentElement.style.setProperty('--accent', item.color);
-  document.documentElement.style.setProperty('--accent-rgb', item.rgb.join(', '));
-  for (const [id, entry] of presetButtons) entry.setAttribute('aria-pressed', String(id === item.id));
-  $('preset-title').textContent = item.name;
-  $('preset-description').textContent = item.description;
-  $('run-label').textContent = `运行 ${item.name}`;
-  $('preview-filename').textContent = `${item.command}.motion`;
-  $('effect-title').textContent = `${item.effect} · 原创预览`;
-  phaseButtons = item.phases.map((step) => {
-    const entry = button('', () => {
-      elapsed = step.start;
-      previousTime = undefined;
-      draw();
+async function pickAndAddProject() {
+  const result = await window.motion.pickDirectory(activeProject || homeDir);
+  if (!result?.canceled && result?.path) {
+    setActiveProject(result.path, { expand: true });
+  }
+}
+
+async function refreshGitBranches(dirs) {
+  const list = dirs || getAllProjects().map((p) => p.path);
+  if (!list.length) return;
+  try {
+    const result = await window.motion.gitBranches(list);
+    for (const [dir, branch] of Object.entries(result || {})) {
+      gitBranches[dir] = branch;
+      gitBranches[normalizeKey(dir)] = branch;
+    }
+  } catch { /* ignore */ }
+  syncProjectHeaders();
+  renderProjectTree();
+  updateStatusBar();
+}
+
+function syncProjectHeaders() {
+  const cwd = active?.cwd || activeProject || homeDir;
+  const label = shortDirName(cwd);
+  const branch = getGitBranch(cwd);
+
+  $('active-project-name').textContent = label;
+  $('active-project-chip').title = cwd || '~';
+  $('active-project-branch').textContent = branch ? `⎇ ${branch}` : '';
+  $('active-project-branch').hidden = !branch;
+
+  $('empty-project-name').textContent = shortDirName(activeProject || homeDir);
+  const emptyBranch = getGitBranch(activeProject || homeDir);
+  $('empty-project-branch').textContent = emptyBranch ? `⎇ ${emptyBranch}` : '';
+  $('empty-project-branch').hidden = !emptyBranch;
+
+  $('launchpad-project-label').textContent = shortDirName(activeProject || homeDir);
+  $('launchpad-pick-project').title = `目标项目：${activeProject || homeDir || '~'}`;
+  updateStatusBar();
+}
+
+function updateStatusBar() {
+  const cwd = active?.cwd || activeProject || homeDir || '~';
+  const branch = active?.gitBranch || getGitBranch(cwd);
+  $('status-cwd').textContent = cwd;
+  $('status-cwd').title = cwd;
+  $('status-branch').textContent = branch ? `⎇ ${branch}` : '';
+  $('status-branch').hidden = !branch;
+  if (active) {
+    const stateLabel = active.ended ? '已退出' : '运行中';
+    $('status-target').textContent = `${active.title} · ${stateLabel}`;
+    $('status-target').hidden = false;
+    $('status-dims').textContent = `${active.terminal.cols} × ${active.terminal.rows}`;
+    $('status-dims').hidden = false;
+  } else {
+    $('status-target').hidden = true;
+    $('status-dims').hidden = true;
+  }
+  $('status-theme').textContent = activeTheme.name;
+  $('status-font').textContent = `${fontSize}px`;
+}
+
+function syncSidebarState() {
+  $('workspace').classList.toggle('sidebar-collapsed', sidebarCollapsed);
+  $('toggle-sidebar').setAttribute('aria-expanded', String(!sidebarCollapsed));
+  localStorage.setItem('motion-sidebar-collapsed', sidebarCollapsed ? '1' : '0');
+  if (!$('terminal').hidden) active?.fit.fit();
+}
+
+function toggleSidebar() {
+  sidebarCollapsed = !sidebarCollapsed;
+  syncSidebarState();
+}
+
+function setView(viewName) {
+  const isTerminal = viewName === 'terminal';
+  $('terminal-view').setAttribute('aria-pressed', String(isTerminal));
+  $('launchpad-view').setAttribute('aria-pressed', String(!isTerminal));
+  $('terminal').hidden = !isTerminal;
+  $('launchpad').hidden = isTerminal;
+  if (!isTerminal) {
+    terminalSearch.close();
+    renderLaunchpad();
+  } else if (active) {
+    active.fit.fit();
+    active.terminal.focus();
+  }
+}
+
+/* Render Left Project & Conversation Tree */
+function renderProjectTree() {
+  const container = $('project-tree');
+  container.replaceChildren();
+  const query = sidebarFilter.trim().toLowerCase();
+  const projects = getAllProjects();
+
+  if (activeProject) expandedProjects.add(normalizeKey(activeProject));
+
+  for (const project of projects) {
+    const branch = getGitBranch(project.path);
+    const projectSessions = Array.from(sessions.values()).filter((s) => normalizeKey(s.cwd) === project.key);
+    const projectHistory = historyConversations.filter((c) => normalizeKey(c.cwd) === project.key).slice(0, 6);
+
+    const projectName = shortDirName(project.path);
+    const projectMatches = !query
+      || projectName.toLowerCase().includes(query)
+      || project.path.toLowerCase().includes(query)
+      || branch.toLowerCase().includes(query);
+
+    const visibleSessions = projectMatches
+      ? projectSessions
+      : projectSessions.filter((s) => s.title.toLowerCase().includes(query));
+    const visibleHistory = projectMatches
+      ? projectHistory
+      : projectHistory.filter((c) => c.title.toLowerCase().includes(query) || c.cliId.toLowerCase().includes(query));
+
+    if (query && !projectMatches && !visibleSessions.length && !visibleHistory.length) continue;
+
+    const isExpanded = Boolean(query) || expandedProjects.has(project.key) || projectSessions.length > 0;
+    const isActive = project.key === normalizeKey(activeProject);
+
+    const group = document.createElement('div');
+    group.className = 'project-group';
+
+    const row = document.createElement('div');
+    row.className = 'project-row';
+    row.dataset.active = String(isActive);
+
+    const selectBtn = button('', () => {
+      if (isActive && !query) {
+        if (expandedProjects.has(project.key)) expandedProjects.delete(project.key);
+        else expandedProjects.add(project.key);
+        renderProjectTree();
+      } else {
+        setActiveProject(project.path, { expand: true });
+      }
     });
-    const symbol = textSpan('phase-symbol', step.symbol);
-    symbol.setAttribute('aria-hidden', 'true');
-    entry.append(symbol, textSpan('', step.label));
-    return entry;
-  });
-  $('phases').replaceChildren(...phaseButtons);
-  showAvailability();
-  draw();
-}
+    selectBtn.className = 'project-select-btn';
+    selectBtn.title = project.path;
+    selectBtn.append(
+      textSpan('project-chevron', isExpanded ? '▾' : '▸'),
+      textSpan('project-name', projectName),
+    );
+    if (branch) selectBtn.append(textSpan('branch-badge', branch));
 
-function draw() {
-  const nextPhase = preset.phases.findLastIndex(({ start }) => start <= elapsed);
-  if (phase !== nextPhase) {
-    phase = nextPhase;
-    const step = preset.phases[phase];
-    $('phase-title').textContent = step.label;
-    $('phase-symbol').textContent = step.symbol;
-    $('phase-detail').textContent = step.detail;
-    phaseButtons.forEach((entry, index) => entry.setAttribute('aria-current', index === phase ? 'step' : 'false'));
+    const actions = document.createElement('div');
+    actions.className = 'project-row-actions';
+
+    const quickNew = button('+', () => {
+      setActiveProject(project.path, { expand: true });
+      const firstCli = catalog.find((c) => c.installed);
+      if (firstCli) openSession(firstCli.id, firstCli.name, { cwd: project.path });
+      else openDefaultShell(project.path);
+    });
+    quickNew.className = 'icon-btn mini';
+    quickNew.title = `在 ${projectName} 中快速启动`;
+    quickNew.setAttribute('aria-label', `在 ${projectName} 中新建对话`);
+
+    const pinBtn = button('★', () => togglePinProject(project.path));
+    pinBtn.className = 'icon-btn mini project-pin';
+    pinBtn.dataset.pinned = String(project.pinned);
+    pinBtn.title = project.pinned ? '取消置顶' : '置顶项目';
+    pinBtn.setAttribute('aria-label', project.pinned ? `取消置顶 ${projectName}` : `置顶 ${projectName}`);
+
+    actions.append(quickNew, pinBtn);
+
+    if (!homeDir || project.key !== normalizeKey(homeDir)) {
+      const rmBtn = button('×', () => removeProject(project.path));
+      rmBtn.className = 'icon-btn mini';
+      rmBtn.title = '从列表移除';
+      rmBtn.setAttribute('aria-label', `移除 ${projectName}`);
+      actions.append(rmBtn);
+    }
+
+    row.append(selectBtn, actions);
+    group.append(row);
+
+    if (isExpanded) {
+      const children = document.createElement('div');
+      children.className = 'project-children';
+
+      for (const session of visibleSessions) {
+        const cli = getCliById(session.target);
+        const convBtn = button('', () => {
+          setView('terminal');
+          selectSession(session);
+        });
+        convBtn.className = 'conv-row';
+        convBtn.setAttribute('aria-current', String(session === active));
+        const glyph = textSpan('conv-glyph', cli?.mark || '›_');
+        if (cli?.color) glyph.style.setProperty('--item-color', cli.color);
+        const dot = textSpan('conv-dot', '');
+        dot.dataset.ended = String(session.ended);
+        convBtn.append(glyph, textSpan('conv-title', session.title), dot);
+        children.append(convBtn);
+      }
+
+      if (visibleHistory.length) {
+        children.append(textSpan('tree-sublabel', '历史对话'));
+        for (const conv of visibleHistory) {
+          const cli = getCliById(conv.cliId);
+          const convBtn = button('', () => resumeHistoryConversation(conv, project.path));
+          convBtn.className = 'conv-row';
+          convBtn.title = `${cli?.name || conv.cliId} · 点击恢复对话`;
+          const glyph = textSpan('conv-glyph', cli?.mark || '›_');
+          if (cli?.color) glyph.style.setProperty('--item-color', cli.color);
+          convBtn.append(
+            glyph,
+            textSpan('conv-title', conv.title),
+            textSpan('conv-meta', formatRelativeTime(conv.updatedAt)),
+          );
+          children.append(convBtn);
+        }
+      } else if (!visibleSessions.length) {
+        children.append(textSpan('tree-empty-hint', '暂无活跃或历史对话'));
+      }
+
+      group.append(children);
+    }
+
+    container.append(group);
   }
-  const stamp = `${(elapsed / 1000).toFixed(1)} / ${(loopDuration / 1000).toFixed(1)} s`;
-  if ($('timestamp').textContent !== stamp) $('timestamp').textContent = stamp;
-  $('time-fill').style.transform = `scaleX(${elapsed / loopDuration})`;
-  if (!canvas.clientWidth || !canvas.clientHeight) return;
 
-  const scale = Math.min(canvas.width / 414, canvas.height / 280);
-  context.resetTransform();
-  context.clearRect(0, 0, canvas.width, canvas.height);
-  context.translate(canvas.width / 2, canvas.height * .44);
-  context.scale(scale, scale);
-  preset.draw(context, elapsed / 1000, phase, preset.rgb);
-}
-
-function tick(time) {
-  frame = undefined;
-  if (previousTime !== undefined) elapsed = (elapsed + (time - previousTime) * speed) % loopDuration;
-  previousTime = time;
-  if (time - lastPaint >= 1000 / 45) {
-    draw();
-    lastPaint = time;
+  // Unscoped history conversations (e.g. Antigravity global conversations without cwd)
+  const unscoped = historyConversations.filter((c) => !c.cwd);
+  const visibleUnscoped = query
+    ? unscoped.filter((c) => c.title.toLowerCase().includes(query) || c.cliId.toLowerCase().includes(query))
+    : unscoped.slice(0, 8);
+  if (visibleUnscoped.length) {
+    container.append(textSpan('tree-section-divider', '其他本地对话'));
+    for (const conv of visibleUnscoped) {
+      const cli = getCliById(conv.cliId);
+      const convBtn = button('', () => resumeHistoryConversation(conv, activeProject || homeDir));
+      convBtn.className = 'conv-row';
+      convBtn.title = `${cli?.name || conv.cliId} · 在当前目录恢复对话`;
+      const glyph = textSpan('conv-glyph', cli?.mark || '›_');
+      if (cli?.color) glyph.style.setProperty('--item-color', cli.color);
+      convBtn.append(
+        glyph,
+        textSpan('conv-title', conv.title),
+        textSpan('conv-meta', formatRelativeTime(conv.updatedAt)),
+      );
+      container.append(convBtn);
+    }
   }
-  frame = requestAnimationFrame(tick);
 }
 
-function syncAnimation() {
-  if (playing && !$('gallery').hidden && !document.hidden) {
-    frame ??= requestAnimationFrame(tick);
+function resumeHistoryConversation(conv, cwd) {
+  const cli = getCliById(conv.cliId);
+  if (!cli?.installed) {
+    launchpadFilter = 'missing';
+    updateLaunchpadFilterButtons();
+    setView('launchpad');
     return;
   }
-  cancelAnimationFrame(frame);
-  frame = previousTime = undefined;
+  const shortTitle = conv.title.length > 16 ? `${conv.title.slice(0, 16)}…` : conv.title;
+  openSession(cli.id, `${cli.name} · ${shortTitle}`, {
+    cwd: cwd || conv.cwd || activeProject || homeDir,
+    mode: 'resume',
+    resumeId: conv.id,
+  });
 }
 
-function setPlaying(value) {
-  playing = value;
-  $('play-state').textContent = playing ? '播放中' : '已暂停';
-  $('play-state').parentElement.toggleAttribute('data-paused', !playing);
-  $('play-icon').toggleAttribute('data-paused', !playing);
-  $('play-label').textContent = playing ? '暂停' : '播放';
-  syncAnimation();
+/* Launchpad Rendering */
+function updateLaunchpadFilterButtons() {
+  document.querySelectorAll('.filter-pill').forEach((btn) => {
+    btn.setAttribute('aria-pressed', String(btn.dataset.filter === launchpadFilter));
+  });
 }
 
-new ResizeObserver(() => {
-  if (!canvas.clientWidth || !canvas.clientHeight) return;
-  canvas.width = Math.round(canvas.clientWidth * devicePixelRatio);
-  canvas.height = Math.round(canvas.clientHeight * devicePixelRatio);
-  draw();
-}).observe(canvas);
+function renderLaunchpad() {
+  const installedCount = catalog.filter((item) => item.installed).length;
+  $('launchpad-summary').textContent = catalog.length ? `${installedCount} / ${catalog.length} 已安装` : '检测中…';
+  $('cli-count').textContent = catalog.length ? `${installedCount}/${catalog.length}` : '';
+  $('cli-count').hidden = catalog.length === 0;
 
-$('toggle-play').addEventListener('click', () => setPlaying(!playing));
-$('replay').addEventListener('click', () => {
-  elapsed = 0;
-  previousTime = undefined;
-  draw();
-  setPlaying(true);
+  const grid = $('cli-grid');
+  grid.replaceChildren();
+  const filtered = catalog.filter((item) => {
+    if (launchpadFilter === 'installed') return item.installed;
+    if (launchpadFilter === 'missing') return !item.installed;
+    return true;
+  });
+
+  if (!filtered.length) {
+    const empty = document.createElement('div');
+    empty.className = 'palette-empty';
+    empty.textContent = launchpadFilter === 'missing' ? '内置 AI CLI 已全部安装。' : '暂无符合条件的 CLI。';
+    grid.append(empty);
+    return;
+  }
+
+  for (const item of filtered) {
+    const card = document.createElement('article');
+    card.className = 'cli-card';
+    card.style.setProperty('--cli-color', item.color);
+
+    const top = document.createElement('div');
+    top.className = 'cli-card-top';
+
+    const idWrap = document.createElement('div');
+    idWrap.className = 'cli-card-id';
+    const glyph = textSpan('cli-glyph-lg', item.mark);
+    const titleWrap = document.createElement('div');
+    titleWrap.className = 'cli-title-wrap';
+    const nameRow = document.createElement('div');
+    nameRow.className = 'cli-name-row';
+    nameRow.append(textSpan('cli-name', item.name), textSpan('cli-cmd-chip', item.command));
+    const tagline = document.createElement('p');
+    tagline.className = 'cli-tagline';
+    tagline.textContent = item.tagline;
+    titleWrap.append(nameRow, tagline);
+    idWrap.append(glyph, titleWrap);
+
+    const badge = document.createElement('span');
+    badge.className = 'cli-badge';
+    badge.dataset.installed = String(item.installed);
+    badge.append(
+      textSpan('cli-badge-dot', ''),
+      textSpan('', item.installed ? (item.version || '已安装') : '未安装'),
+    );
+    top.append(idWrap, badge);
+
+    const metaBox = document.createElement('div');
+    metaBox.className = 'cli-meta-box';
+    const metaText = textSpan('cli-meta-text', item.installed ? item.path : item.installCommand);
+    metaText.title = item.installed ? item.path : item.installCommand;
+    metaBox.append(metaText);
+
+    const actions = document.createElement('div');
+    actions.className = 'cli-card-actions';
+
+    if (item.installed) {
+      const startBtn = button('新建对话', () => openSession(item.id, item.name, { cwd: activeProject || homeDir }));
+      startBtn.className = 'button primary compact';
+      const continueBtn = button('续聊上次', () => openSession(item.id, `${item.name} · 续聊`, {
+        cwd: activeProject || homeDir,
+        mode: 'continue',
+      }));
+      continueBtn.className = 'button secondary compact';
+      const updateBtn = button('更新', () => openManagedTask(item, 'update'));
+      updateBtn.className = 'button ghost compact';
+      actions.append(startBtn, continueBtn, updateBtn);
+    } else {
+      const installBtn = button('一键安装', () => openManagedTask(item, 'install'));
+      installBtn.className = 'button primary compact';
+      const copyBtn = button('复制命令', async () => {
+        await navigator.clipboard.writeText(item.installCommand).catch(() => {});
+        const prev = copyBtn.textContent;
+        copyBtn.textContent = '已复制';
+        setTimeout(() => { copyBtn.textContent = prev; }, 1400);
+      });
+      copyBtn.className = 'button secondary compact';
+      actions.append(installBtn, copyBtn);
+    }
+
+    card.append(top, metaBox, actions);
+    grid.append(card);
+  }
+}
+
+/* Render New Conversation Popover & Empty State */
+function renderNewConvPopover() {
+  const container = $('new-conv-list');
+  container.replaceChildren();
+
+  const installedClis = catalog.filter((item) => item.installed);
+  if (installedClis.length) {
+    container.append(textSpan('popover-group-title', 'AI CLI 对话'));
+    for (const item of installedClis) {
+      const row = document.createElement('div');
+      row.className = 'popover-item-row';
+
+      const mainBtn = button('', () => {
+        closePopover('new-conv-popover');
+        openSession(item.id, item.name, { cwd: activeProject || homeDir });
+      });
+      mainBtn.className = 'popover-item';
+      const left = textSpan('popover-item-left', '');
+      const glyph = textSpan('conv-glyph', item.mark);
+      glyph.style.setProperty('--item-color', item.color);
+      left.append(glyph, textSpan('', item.name));
+      mainBtn.append(left, textSpan('conv-meta', item.command));
+
+      const contBtn = button('续聊', () => {
+        closePopover('new-conv-popover');
+        openSession(item.id, `${item.name} · 续聊`, { cwd: activeProject || homeDir, mode: 'continue' });
+      });
+      contBtn.className = 'popover-continue';
+      contBtn.title = `继续上次 ${item.name} 对话`;
+
+      row.append(mainBtn, contBtn);
+      container.append(row);
+    }
+  }
+
+  container.append(textSpan('popover-group-title', 'Shell 终端'));
+  const shells = availableShells.length
+    ? availableShells
+    : [{ id: 'powershell', label: 'PowerShell', shortLabel: 'PS' }];
+  for (const shell of shells) {
+    const btn = button('', () => {
+      closePopover('new-conv-popover');
+      openSession('shell', shell.label, { shellId: shell.id, cwd: activeProject || homeDir });
+    });
+    btn.className = 'popover-item';
+    const left = textSpan('popover-item-left', '');
+    left.append(textSpan('conv-glyph', '›_'), textSpan('', shell.label));
+    btn.append(left, textSpan('conv-meta', shell.shortLabel));
+    container.append(btn);
+  }
+
+  const missingCount = catalog.filter((item) => !item.installed).length;
+  if (missingCount > 0) {
+    container.append(textSpan('popover-group-title', '扩展'));
+    const installMore = button(`安装更多 AI CLI（${missingCount} 款未安装）…`, () => {
+      closePopover('new-conv-popover');
+      launchpadFilter = 'missing';
+      updateLaunchpadFilterButtons();
+      setView('launchpad');
+    });
+    installMore.className = 'popover-item';
+    container.append(installMore);
+  }
+}
+
+function renderEmptyStateActions() {
+  const cliContainer = $('empty-cli-actions');
+  const shellContainer = $('empty-shell-actions');
+  cliContainer.replaceChildren();
+  shellContainer.replaceChildren();
+
+  const installedClis = catalog.filter((item) => item.installed);
+  if (installedClis.length) {
+    for (const item of installedClis) {
+      const btn = button('', () => openSession(item.id, item.name, { cwd: activeProject || homeDir }));
+      btn.className = 'button secondary compact';
+      const glyph = textSpan('', item.mark);
+      glyph.style.color = item.color;
+      glyph.style.fontFamily = 'var(--mono)';
+      btn.append(glyph, textSpan('', item.name));
+      cliContainer.append(btn);
+    }
+  } else {
+    const goLaunchpad = button('前往启动台安装 AI CLI', () => setView('launchpad'));
+    goLaunchpad.className = 'button primary compact';
+    cliContainer.append(goLaunchpad);
+  }
+
+  const shells = availableShells.length
+    ? availableShells
+    : [{ id: 'powershell', label: 'PowerShell', shortLabel: 'PS' }];
+  for (const shell of shells) {
+    const btn = button(`+ ${shell.label}`, () => openSession('shell', shell.label, { shellId: shell.id, cwd: activeProject || homeDir }));
+    btn.className = 'button ghost mini';
+    shellContainer.append(btn);
+  }
+}
+
+/* Terminal Appearance (Themes, Font Size, Line Height) */
+function applyAppearance() {
+  document.documentElement.style.setProperty('--term-bg', activeTheme.theme.background);
+  document.documentElement.style.setProperty('--accent', activeTheme.accent);
+  document.documentElement.style.setProperty('--accent-rgb', hexToRgbTuple(activeTheme.accent));
+
+  $('font-reset').textContent = `${fontSize}px`;
+  for (const session of sessions.values()) {
+    session.terminal.options.theme = activeTheme.theme;
+    session.terminal.options.fontSize = fontSize;
+    session.terminal.options.lineHeight = activeLineHeight.value;
+  }
+  if (!$('terminal').hidden) active?.fit.fit();
+  renderAppearancePopover();
+  updateStatusBar();
+}
+
+function renderAppearancePopover() {
+  const themeList = $('theme-list');
+  themeList.replaceChildren();
+  for (const item of TERMINAL_THEMES) {
+    const btn = button('', () => {
+      activeTheme = item;
+      localStorage.setItem('motion-theme', item.id);
+      applyAppearance();
+    });
+    btn.className = 'theme-option';
+    btn.setAttribute('aria-pressed', String(item.id === activeTheme.id));
+    const swatch = textSpan('theme-swatch', '');
+    swatch.style.background = `linear-gradient(135deg, ${item.swatch} 55%, ${item.accent} 55%)`;
+    btn.append(swatch, textSpan('', item.name));
+    themeList.append(btn);
+  }
+
+  const lhList = $('line-height-list');
+  lhList.replaceChildren();
+  for (const lh of LINE_HEIGHTS) {
+    const btn = button(lh.label, () => {
+      activeLineHeight = lh;
+      localStorage.setItem('motion-line-height', lh.id);
+      applyAppearance();
+    });
+    btn.setAttribute('aria-pressed', String(lh.id === activeLineHeight.id));
+    lhList.append(btn);
+  }
+}
+
+function setFontSize(nextSize) {
+  fontSize = Math.max(minFontSize, Math.min(maxFontSize, nextSize));
+  localStorage.setItem('motion-font-size', String(fontSize));
+  applyAppearance();
+}
+
+$('font-dec').addEventListener('click', () => setFontSize(fontSize - 1));
+$('font-inc').addEventListener('click', () => setFontSize(fontSize + 1));
+$('font-reset').addEventListener('click', () => setFontSize(14));
+
+/* Terminal Search */
+const terminalSearch = createTerminalSearch({
+  bar: $('search-bar'),
+  input: $('search-input'),
+  countEl: $('search-count'),
+  prevBtn: $('search-prev'),
+  nextBtn: $('search-next'),
+  closeBtn: $('search-close'),
+  getActiveSession: () => active,
 });
-motionPreference.addEventListener('change', ({ matches }) => { if (matches) setPlaying(false); });
-document.addEventListener('visibilitychange', syncAnimation);
 
-// Terminal sessions stay alive while the animation library is open.
-const sessions = new Map();
-let sessionCounter = 0;
-let active;
+$('term-search-btn').addEventListener('click', () => terminalSearch.open());
+$('term-clear-btn').addEventListener('click', () => {
+  active?.terminal.clear();
+  active?.terminal.focus();
+});
 
+/* Terminal Session Management & Flow Control */
 function sendInput(session, data) {
+  if (!session || session.ended || session.disposed) return;
   if (data.length > inputEventLimit) {
-    setStatus(`单次输入超过 ${inputEventLimit.toLocaleString('zh-CN')} 个字符，请分段粘贴。`);
+    setStatus(`单次输入超过 ${inputEventLimit.toLocaleString('zh-CN')} 个字符，请分段粘贴。`, { canRestart: false });
     return;
   }
   window.motion.input(session.id, data);
@@ -218,17 +770,20 @@ function pumpOutput(session) {
   });
 }
 
-function setView(terminalVisible) {
-  $('gallery-view').setAttribute('aria-pressed', String(!terminalVisible));
-  $('terminal-view').setAttribute('aria-pressed', String(terminalVisible));
-  $('gallery').hidden = terminalVisible;
-  $('terminal').hidden = !terminalVisible;
-  syncAnimation();
+function updateSessionBadge() {
+  const count = sessions.size;
+  $('session-count').textContent = String(count);
+  $('session-count').hidden = count === 0;
+  $('new-conv-btn').disabled = count >= maxSessions;
+  $('term-search-btn').disabled = count === 0;
+  $('term-clear-btn').disabled = count === 0;
 }
 
-function setStatus(message = '') {
-  $('terminal-status').textContent = message;
+function setStatus(message = '', { canRestart = false, showLaunchpadBtn = false } = {}) {
+  $('terminal-status-text').textContent = message;
   $('terminal-status').hidden = !message;
+  $('restart-session').hidden = !canRestart;
+  $('goto-launchpad-status').hidden = !showLaunchpadBtn;
 }
 
 function selectSession(session) {
@@ -238,11 +793,23 @@ function selectSession(session) {
     current.tab.setAttribute('aria-pressed', String(current === session));
   }
   $('terminal-empty').hidden = Boolean(session);
-  $('new-shell').disabled = sessions.size >= 8;
-  setStatus(session?.status);
+  updateSessionBadge();
+  setStatus(session?.status, {
+    canRestart: Boolean(session?.ended && session?.target !== 'manage'),
+    showLaunchpadBtn: Boolean(session?.ended && session?.target === 'manage'),
+  });
+  if (session?.cwd) {
+    activeProject = session.cwd;
+    expandedProjects.add(normalizeKey(session.cwd));
+  }
+  syncProjectHeaders();
+  renderProjectTree();
   if (session) {
     session.fit.fit();
     session.terminal.focus();
+    terminalSearch.refresh();
+  } else {
+    terminalSearch.close();
   }
 }
 
@@ -253,72 +820,274 @@ function removeSession(session) {
   sessions.delete(session.id);
   session.terminal.dispose();
   session.pane.remove();
-  session.tab.parentElement.remove();
+  session.wrapper.remove();
   selectSession(session === active ? Array.from(sessions.values()).at(-1) : active);
-  if (!active) $('new-shell').focus();
+  if (!active) $('new-conv-btn').focus();
 }
 
-async function openSession(target, title) {
-  setView(true);
-  const existing = target !== 'shell' && Array.from(sessions.values()).find((session) =>
-    session.target === target && !session.ended,
-  );
-  if (existing) {
-    selectSession(existing);
-    return;
+function beginRenameTab(session) {
+  if (session.renaming) return;
+  session.renaming = true;
+  const input = document.createElement('input');
+  input.type = 'text';
+  input.className = 'session-rename-input';
+  input.value = session.title;
+  input.maxLength = 32;
+  input.setAttribute('aria-label', '重命名会话');
+
+  const finish = (commit) => {
+    if (!session.renaming) return;
+    session.renaming = false;
+    const nextTitle = input.value.trim();
+    if (commit && nextTitle) {
+      session.title = nextTitle;
+      session.titleEl.textContent = nextTitle;
+      session.closeBtn.setAttribute('aria-label', `关闭 ${nextTitle} 会话`);
+      renderProjectTree();
+      updateStatusBar();
+    }
+    input.replaceWith(session.tab);
+    session.terminal.focus();
+  };
+
+  input.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      finish(true);
+    } else if (event.key === 'Escape') {
+      event.preventDefault();
+      finish(false);
+    }
+  });
+  input.addEventListener('blur', () => finish(true));
+
+  session.tab.replaceWith(input);
+  input.focus();
+  input.select();
+}
+
+async function startSessionProcess(session) {
+  session.ended = false;
+  session.terminal.options.disableStdin = false;
+  session.dot.dataset.ended = 'false';
+  session.status = session.target === 'manage' ? '正在执行安装/更新命令…' : '正在启动终端…';
+  session.closeBtn.disabled = true;
+  if (session === active) setStatus(session.status);
+
+  let result;
+  try {
+    result = await window.motion.start({
+      id: session.id,
+      target: session.target,
+      shellId: session.shellId,
+      cliId: session.cliId,
+      action: session.action,
+      mode: session.mode,
+      resumeId: session.resumeId,
+      cwd: session.cwd,
+      cols: session.terminal.cols,
+      rows: session.terminal.rows,
+    });
+  } catch {
+    result = { error: '终端服务暂时不可用。' };
   }
-  if (sessions.size >= 8) {
-    setStatus('最多可同时打开 8 个终端。');
+  if (session.disposed) return;
+  session.closeBtn.disabled = false;
+  if (result.cwd) {
+    session.cwd = result.cwd;
+    if (result.gitBranch !== undefined) {
+      session.gitBranch = result.gitBranch;
+      gitBranches[result.cwd] = result.gitBranch;
+      gitBranches[normalizeKey(result.cwd)] = result.gitBranch;
+    }
+    session.tab.title = `${session.title} · ${result.cwd}`;
+  }
+  if (!session.ended) session.status = result.error || '';
+  if (result.error) {
+    session.ended = true;
+    session.terminal.options.disableStdin = true;
+    session.dot.dataset.ended = 'true';
+  }
+  if (session === active) {
+    setStatus(session.status, {
+      canRestart: Boolean(session.ended && session.target !== 'manage'),
+      showLaunchpadBtn: Boolean(session.ended && session.target === 'manage'),
+    });
+  }
+  syncProjectHeaders();
+  renderProjectTree();
+}
+
+async function restartActiveSession() {
+  if (!active || !active.ended) return;
+  const session = active;
+  sessions.delete(session.id);
+  const newId = ++sessionCounter;
+  session.id = newId;
+  session.outputQueue.length = 0;
+  session.writing = false;
+  session.acknowledgedOutput = 0;
+  session.acknowledgedToMain = 0;
+  sessions.set(newId, session);
+  session.terminal.writeln('\r\n\x1b[90m── 会话已重启 ──\x1b[0m');
+  await startSessionProcess(session);
+  session.terminal.focus();
+}
+
+function openDefaultShell(cwd) {
+  const defaultShell = availableShells[0] || { id: 'powershell', label: 'PowerShell' };
+  return openSession('shell', defaultShell.label, { shellId: defaultShell.id, cwd: cwd || activeProject || homeDir });
+}
+
+function openManagedTask(cliItem, action) {
+  const verb = action === 'install' ? '安装' : '更新';
+  return openSession('manage', `${verb} ${cliItem.name}`, {
+    cliId: cliItem.id,
+    action,
+    cwd: activeProject || homeDir,
+  });
+}
+
+async function openSession(target, title, options = {}) {
+  setView('terminal');
+  if (sessions.size >= maxSessions) {
+    setStatus(`最多可同时打开 ${maxSessions} 个终端。`);
     return;
   }
 
   const id = ++sessionCounter;
+  const sessionCwd = options.cwd || activeProject || homeDir;
+  const shellId = options.shellId || (target === 'shell' ? availableShells[0]?.id : undefined);
+
   const pane = document.createElement('div');
   pane.className = 'terminal-pane';
   $('terminals').append(pane);
 
   const terminal = new Terminal({
     cursorBlink: !motionPreference.matches,
-    fontFamily: 'Cascadia Mono, Consolas, Microsoft YaHei UI, monospace',
-    fontSize: 14,
-    scrollback: 2500,
-    theme: { background: '#0d1315', foreground: '#ebf2f0', cursor: '#9aefd1', selectionBackground: '#344b49' },
+    fontFamily: 'Cascadia Mono, JetBrains Mono, Consolas, Microsoft YaHei UI, monospace',
+    fontSize,
+    lineHeight: activeLineHeight.value,
+    scrollback: 4000,
+    theme: activeTheme.theme,
     windowsPty: { backend: 'conpty' },
   });
   const fit = new FitAddon.FitAddon();
   terminal.loadAddon(fit);
   terminal.open(pane);
 
+  const cli = getCliById(target) || getCliById(options.cliId);
   const wrapper = document.createElement('div');
   wrapper.className = 'session-tab';
-  const tab = button(title, () => selectSession(session));
-  const close = button('×', () => removeSession(session));
-  close.className = 'close';
-  close.disabled = true;
-  close.setAttribute('aria-label', `关闭 ${title} 会话`);
-  wrapper.append(tab, close);
+  const tab = button('', () => selectSession(session));
+  tab.className = 'session-tab-btn';
+  tab.title = sessionCwd ? `${title} · ${sessionCwd}` : title;
+  const dot = textSpan('conv-dot', '');
+  dot.dataset.ended = 'false';
+  const titleEl = textSpan('session-tab-title', title);
+  tab.append(dot);
+  if (cli) {
+    const mark = textSpan('', cli.mark);
+    mark.style.color = cli.color;
+    mark.style.fontFamily = 'var(--mono)';
+    tab.append(mark);
+  }
+  tab.append(titleEl);
+
+  const closeBtn = button('×', () => removeSession(session));
+  closeBtn.className = 'close';
+  closeBtn.disabled = true;
+  closeBtn.setAttribute('aria-label', `关闭 ${title} 会话`);
+  wrapper.append(tab, closeBtn);
   $('session-list').append(wrapper);
 
   const session = {
-    id, target, pane, tab, terminal, fit, status: '正在启动终端…',
-    outputQueue: [], writing: false, disposed: false,
-    acknowledgedOutput: 0, acknowledgedToMain: 0,
+    id,
+    target,
+    shellId,
+    cliId: options.cliId,
+    action: options.action,
+    mode: options.mode || 'new',
+    resumeId: options.resumeId || '',
+    title,
+    cwd: sessionCwd,
+    gitBranch: getGitBranch(sessionCwd),
+    pane,
+    wrapper,
+    tab,
+    dot,
+    titleEl,
+    closeBtn,
+    terminal,
+    fit,
+    status: '正在启动终端…',
+    outputQueue: [],
+    writing: false,
+    disposed: false,
+    ended: false,
+    renaming: false,
+    acknowledgedOutput: 0,
+    acknowledgedToMain: 0,
   };
   sessions.set(id, session);
   selectSession(session);
 
+  tab.addEventListener('dblclick', (event) => {
+    event.preventDefault();
+    beginRenameTab(session);
+  });
+
+  // Right-click: copy if text selected, otherwise paste clipboard
+  pane.addEventListener('contextmenu', async (event) => {
+    event.preventDefault();
+    if (terminal.hasSelection()) {
+      const selected = terminal.getSelection();
+      if (selected) await navigator.clipboard.writeText(selected).catch(() => {});
+      terminal.clearSelection();
+    } else if (!session.ended) {
+      const text = await navigator.clipboard.readText().catch(() => '');
+      if (text) sendInput(session, text);
+    }
+    terminal.focus();
+  });
+
+  terminal.attachCustomKeyEventHandler((event) => {
+    if (event.type !== 'keydown') return true;
+    const key = event.key.toLowerCase();
+    if (event.ctrlKey && !event.altKey) {
+      if (event.shiftKey && key === 'c') {
+        const selected = terminal.getSelection();
+        if (selected) {
+          navigator.clipboard.writeText(selected).catch(() => {});
+          terminal.clearSelection();
+        }
+        return false;
+      }
+      if (event.shiftKey && key === 'v') {
+        navigator.clipboard.readText().then((text) => {
+          if (text) sendInput(session, text);
+        }).catch(() => {});
+        return false;
+      }
+      if (!event.shiftKey && key === 'c' && terminal.hasSelection()) {
+        navigator.clipboard.writeText(terminal.getSelection()).catch(() => {});
+        terminal.clearSelection();
+        return false;
+      }
+      if (['k', 'f', 'b', 't', 'w', 'tab', '=', '+', '-', '0'].includes(key) || (key >= '1' && key <= '8')) {
+        return false;
+      }
+    }
+    return true;
+  });
+
   terminal.onData((data) => sendInput(session, data));
-  terminal.onResize(({ cols, rows }) => window.motion.resize(id, cols, rows));
-  let result;
-  try {
-    result = await window.motion.start({ id, target, cols: terminal.cols, rows: terminal.rows });
-  } catch {
-    result = { error: '终端服务暂时不可用。' };
-  }
-  close.disabled = false;
-  if (!session.ended) session.status = result.error || '';
-  if (result.error) session.ended = terminal.options.disableStdin = true;
-  if (session === active) setStatus(session.status);
+  terminal.onResize(({ cols, rows }) => {
+    window.motion.resize(session.id, cols, rows);
+    if (session === active) updateStatusBar();
+  });
+
+  await startSessionProcess(session);
 }
 
 window.motion.onData((id, data, bytes) => {
@@ -327,31 +1096,339 @@ window.motion.onData((id, data, bytes) => {
   session.outputQueue.push({ data, bytes });
   pumpOutput(session);
 });
+
 window.motion.onExit((id, code) => {
   const session = sessions.get(id);
   if (!session) return;
-  session.ended = session.terminal.options.disableStdin = true;
-  session.status = `进程已退出 · ${code}`;
-  if (session === active) setStatus(session.status);
+  session.ended = true;
+  session.terminal.options.disableStdin = true;
+  session.dot.dataset.ended = 'true';
+  if (session.target === 'manage') {
+    session.status = code === 0 ? '安装 / 更新完成，已自动刷新本地 CLI 检测。' : `命令已退出 · ${code}`;
+    refreshCatalog();
+  } else {
+    session.status = `进程已退出 · ${code}`;
+  }
+  if (session === active) {
+    setStatus(session.status, {
+      canRestart: session.target !== 'manage',
+      showLaunchpadBtn: session.target === 'manage',
+    });
+  }
+  renderProjectTree();
+  updateStatusBar();
 });
 
 new ResizeObserver(() => {
   if (!$('terminal').hidden) active?.fit.fit();
 }).observe($('terminals'));
 
-$('gallery-view').addEventListener('click', () => {
-  setView(false);
-  refreshAvailability();
-});
-$('terminal-view').addEventListener('click', () => {
-  setView(true);
-  if (active) selectSession(active);
-  else openSession('shell', 'PowerShell');
-});
-$('new-shell').addEventListener('click', () => openSession('shell', 'PowerShell'));
-$('run-cli').addEventListener('click', () => openSession(preset.id, preset.name));
+/* Command Palette */
+const commandPalette = createCommandPalette({
+  dialog: $('command-palette'),
+  input: $('palette-input'),
+  list: $('palette-list'),
+  closeBtn: $('palette-close'),
+  onAfterClose: () => {
+    if (!$('terminal').hidden) active?.terminal.focus();
+  },
+  getItems: () => {
+    const items = [];
+    for (const cli of catalog) {
+      if (cli.installed) {
+        items.push({
+          group: '启动 AI CLI',
+          label: `新建 ${cli.name} 对话`,
+          sub: shortDirName(activeProject || homeDir),
+          glyph: cli.mark,
+          color: cli.color,
+          keywords: `run launch cli ${cli.id} ${cli.command}`,
+          run: () => openSession(cli.id, cli.name, { cwd: activeProject || homeDir }),
+        });
+        items.push({
+          group: '启动 AI CLI',
+          label: `续聊上次 ${cli.name}`,
+          sub: `${cli.command} continue`,
+          glyph: cli.mark,
+          color: cli.color,
+          keywords: `continue resume ${cli.id} ${cli.command}`,
+          run: () => openSession(cli.id, `${cli.name} · 续聊`, { cwd: activeProject || homeDir, mode: 'continue' }),
+        });
+      } else {
+        items.push({
+          group: '安装 AI CLI',
+          label: `一键安装 ${cli.name}`,
+          sub: cli.installCommand,
+          glyph: cli.mark,
+          color: cli.color,
+          keywords: `install cli ${cli.id} ${cli.command}`,
+          run: () => openManagedTask(cli, 'install'),
+        });
+      }
+    }
 
-selectPreset(preset);
-showSpeed();
-setPlaying(playing);
-refreshAvailability();
+    for (const project of getAllProjects()) {
+      const branch = getGitBranch(project.path);
+      items.push({
+        group: '切换项目',
+        label: shortDirName(project.path),
+        sub: branch ? `⎇ ${branch} · ${project.path}` : project.path,
+        glyph: '⌂',
+        keywords: `project folder dir ${project.path} ${branch}`,
+        run: () => {
+          setActiveProject(project.path, { expand: true });
+          setView('terminal');
+        },
+      });
+    }
+
+    for (const conv of historyConversations.slice(0, 15)) {
+      const cli = getCliById(conv.cliId);
+      items.push({
+        group: '恢复历史对话',
+        label: conv.title,
+        sub: `${cli?.name || conv.cliId}${conv.cwd ? ` · ${shortDirName(conv.cwd)}` : ''}`,
+        glyph: cli?.mark || '›_',
+        color: cli?.color,
+        keywords: `history resume conversation ${conv.cliId} ${conv.cwd}`,
+        run: () => resumeHistoryConversation(conv, conv.cwd || activeProject || homeDir),
+      });
+    }
+
+    const shells = availableShells.length ? availableShells : [{ id: 'powershell', label: 'PowerShell', shortLabel: 'PS' }];
+    for (const shell of shells) {
+      items.push({
+        group: '新建 Shell',
+        label: `新建 ${shell.label}`,
+        sub: shortDirName(activeProject || homeDir),
+        glyph: '›_',
+        keywords: `shell terminal ${shell.id} ${shell.shortLabel}`,
+        run: () => openSession('shell', shell.label, { shellId: shell.id, cwd: activeProject || homeDir }),
+      });
+    }
+
+    for (const theme of TERMINAL_THEMES) {
+      items.push({
+        group: '终端主题',
+        label: `切换主题：${theme.name}`,
+        glyph: '◐',
+        color: theme.accent,
+        keywords: `theme color ${theme.id} ${theme.name}`,
+        run: () => {
+          activeTheme = theme;
+          localStorage.setItem('motion-theme', theme.id);
+          applyAppearance();
+        },
+      });
+    }
+
+    items.push(
+      {
+        group: '工作区操作',
+        label: '添加项目目录…',
+        glyph: '+',
+        keywords: 'add project folder directory',
+        run: pickAndAddProject,
+      },
+      {
+        group: '工作区操作',
+        label: '打开 CLI 启动台',
+        glyph: '◈',
+        keywords: 'launchpad cli install',
+        run: () => setView('launchpad'),
+      },
+      {
+        group: '工作区操作',
+        label: '切换到终端工作台',
+        glyph: '›_',
+        keywords: 'terminal workspace',
+        run: () => setView('terminal'),
+      },
+      {
+        group: '工作区操作',
+        label: '切换侧栏显示',
+        shortcut: 'Ctrl B',
+        glyph: '◫',
+        keywords: 'sidebar toggle',
+        run: toggleSidebar,
+      },
+    );
+
+    if (active) {
+      items.push(
+        {
+          group: '当前终端',
+          label: '搜索终端内容',
+          shortcut: 'Ctrl F',
+          glyph: '⌕',
+          keywords: 'search find',
+          run: () => {
+            setView('terminal');
+            terminalSearch.open();
+          },
+        },
+        {
+          group: '当前终端',
+          label: '清空终端屏幕',
+          glyph: '⌫',
+          keywords: 'clear screen',
+          run: () => {
+            setView('terminal');
+            active?.terminal.clear();
+            active?.terminal.focus();
+          },
+        },
+      );
+    }
+    return items;
+  },
+});
+
+/* Data Loading */
+async function refreshCatalog() {
+  try {
+    catalog = await window.motion.catalog();
+  } catch {
+    catalog = [];
+  }
+  renderLaunchpad();
+  renderNewConvPopover();
+  renderEmptyStateActions();
+  renderProjectTree();
+
+  if (!initialViewResolved) {
+    initialViewResolved = true;
+    const hasAnyInstalled = catalog.some((item) => item.installed);
+    setView(hasAnyInstalled ? 'terminal' : 'launchpad');
+  }
+}
+
+async function refreshWorkspaceData() {
+  try {
+    const [shellInfo, historyInfo] = await Promise.all([
+      window.motion.shells(),
+      window.motion.history(),
+    ]);
+    homeDir = shellInfo.homeDir || '';
+    availableShells = Array.isArray(shellInfo.shells) ? shellInfo.shells : [];
+    historyConversations = Array.isArray(historyInfo.conversations) ? historyInfo.conversations : [];
+    discoveredProjects = Array.isArray(historyInfo.discoveredProjects) ? historyInfo.discoveredProjects : [];
+  } catch {
+    // Keep existing state
+  }
+
+  if (!activeProject) {
+    activeProject = discoveredProjects[0]?.path || savedProjects[0]?.path || homeDir;
+  }
+  if (activeProject) expandedProjects.add(normalizeKey(activeProject));
+
+  syncProjectHeaders();
+  renderNewConvPopover();
+  renderEmptyStateActions();
+  renderProjectTree();
+  await refreshGitBranches();
+}
+
+/* Global Keyboard Shortcuts */
+document.addEventListener('keydown', (event) => {
+  const key = event.key.toLowerCase();
+  if (event.ctrlKey && !event.altKey) {
+    if (key === 'k') {
+      event.preventDefault();
+      if (commandPalette.isOpen()) commandPalette.close();
+      else commandPalette.open();
+      return;
+    }
+    if (key === 'b') {
+      event.preventDefault();
+      toggleSidebar();
+      return;
+    }
+    if (commandPalette.isOpen()) return;
+
+    if (!$('terminal').hidden) {
+      if (key === 'f') {
+        event.preventDefault();
+        terminalSearch.open();
+        return;
+      }
+      if (key === 't') {
+        event.preventDefault();
+        openDefaultShell();
+        return;
+      }
+      if (key === 'w' && active) {
+        event.preventDefault();
+        removeSession(active);
+        return;
+      }
+      if (key === 'tab' && sessions.size > 1) {
+        event.preventDefault();
+        const list = Array.from(sessions.values());
+        const idx = list.indexOf(active);
+        const next = list[(idx + (event.shiftKey ? -1 : 1) + list.length) % list.length];
+        selectSession(next);
+        return;
+      }
+      if (key >= '1' && key <= '8') {
+        const list = Array.from(sessions.values());
+        const target = list[Number(key) - 1];
+        if (target) {
+          event.preventDefault();
+          selectSession(target);
+        }
+        return;
+      }
+      if (key === '=' || key === '+') {
+        event.preventDefault();
+        setFontSize(fontSize + 1);
+        return;
+      }
+      if (key === '-') {
+        event.preventDefault();
+        setFontSize(fontSize - 1);
+        return;
+      }
+      if (key === '0') {
+        event.preventDefault();
+        setFontSize(14);
+        return;
+      }
+    }
+  }
+});
+
+/* Event Bindings */
+$('toggle-sidebar').addEventListener('click', toggleSidebar);
+$('open-palette').addEventListener('click', () => commandPalette.open());
+$('terminal-view').addEventListener('click', () => setView('terminal'));
+$('launchpad-view').addEventListener('click', () => {
+  setView('launchpad');
+  refreshCatalog();
+});
+$('add-project').addEventListener('click', pickAndAddProject);
+$('launchpad-pick-project').addEventListener('click', pickAndAddProject);
+$('refresh-workspace').addEventListener('click', refreshWorkspaceData);
+$('refresh-catalog').addEventListener('click', refreshCatalog);
+$('restart-session').addEventListener('click', restartActiveSession);
+$('goto-launchpad-status').addEventListener('click', () => setView('launchpad'));
+
+$('sidebar-filter').addEventListener('input', (event) => {
+  sidebarFilter = event.target.value;
+  renderProjectTree();
+});
+
+document.querySelectorAll('.filter-pill').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    launchpadFilter = btn.dataset.filter;
+    updateLaunchpadFilterButtons();
+    renderLaunchpad();
+  });
+});
+
+/* Hydration */
+syncSidebarState();
+applyAppearance();
+updateSessionBadge();
+refreshWorkspaceData();
+refreshCatalog();
