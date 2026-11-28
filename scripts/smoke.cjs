@@ -19,38 +19,64 @@ async function smoke() {
     const window = await app.firstWindow();
     const errors = [];
     window.on('pageerror', (error) => errors.push(error.message));
-    await window.emulateMedia({ reducedMotion: 'no-preference' });
-    await window.getByRole('heading', { name: 'Pi', exact: true }).waitFor();
-    await window.getByText('已检测到 pi', { exact: true }).or(window.getByText('未检测到 pi', { exact: true })).waitFor();
-    const canvas = window.locator('canvas');
-    const firstFrame = await canvas.evaluate((element) => element.toDataURL());
-    await window.waitForFunction((frame) => document.querySelector('canvas').toDataURL() !== frame, firstFrame);
-    await window.getByRole('button', { name: '暂停', exact: true }).click();
-    const pausedFrame = await canvas.evaluate((element) => element.toDataURL());
-    await window.getByText('已暂停', { exact: true }).waitFor();
-    await window.getByRole('button', { name: '2×', exact: true }).click();
-    assert.equal(await canvas.evaluate((element) => element.toDataURL()), pausedFrame);
-    await window.getByRole('button', { name: '思考', exact: true }).click();
-    await window.getByText('推演下一步', { exact: true }).waitFor();
-    if (process.env.MOTION_PREVIEWS) await window.screenshot({ path: path.join(dist, 'preview-pi.png') });
 
-    await window.getByRole('button', { name: /Antigravity 棱镜扫描/ }).click();
-    await window.getByRole('heading', { name: 'Antigravity', exact: true }).waitFor();
-    await window.getByRole('button', { name: '运行', exact: true }).click();
-    await window.getByText('处理任务', { exact: true }).waitFor();
-    const agyVersion = process.env.MOTION_TEST_AGY_VERSION;
-    if (agyVersion) await window.getByText('已检测到 agy', { exact: true }).waitFor();
-    assert.notEqual(await canvas.evaluate((element) => element.toDataURL()), pausedFrame);
-    if (process.env.MOTION_PREVIEWS) await window.screenshot({ path: path.join(dist, 'preview-antigravity.png') });
-    await window.getByRole('button', { name: /Codex 流式光标/ }).click();
-    await window.getByRole('button', { name: '重播', exact: true }).click();
-    await window.getByText('播放中', { exact: true }).waitFor();
-    await window.emulateMedia({ reducedMotion: 'reduce' });
-    await window.getByText('已暂停', { exact: true }).waitFor();
+    // 1. Wait for catalog hydration and verify Launchpad cards & filters
+    await window.locator('#cli-count').waitFor({ state: 'visible' });
+    await window.getByRole('button', { name: '启动台', exact: true }).click();
+    await window.getByRole('heading', { name: 'CLI 启动台', exact: true }).waitFor();
+    await window.locator('.cli-card').nth(5).waitFor();
+
+    // Filter installed / missing / all
+    await window.getByRole('button', { name: '已安装', exact: true }).click();
+    const installedCards = await window.locator('.cli-card').count();
+    await window.getByRole('button', { name: '未安装', exact: true }).click();
+    const missingCards = await window.locator('.cli-card').count();
+    assert.equal(installedCards + missingCards, 6);
+    if (missingCards > 0) {
+      await window.locator('.cli-card').first().getByRole('button', { name: '一键安装', exact: true }).waitFor();
+      await window.locator('.cli-card').first().getByRole('button', { name: '复制命令', exact: true }).waitFor();
+    }
+    await window.getByRole('button', { name: '全部', exact: true }).click();
+    assert.equal(await window.locator('.cli-card').count(), 6);
+    if (process.env.MOTION_PREVIEWS) await window.screenshot({ path: path.join(dist, 'preview-launchpad.png') });
+
+    // 2. Sidebar collapse toggle (Ctrl+B) and Command Palette (Ctrl+K) theme switch
+    await window.keyboard.press('Control+b');
+    await window.locator('#sidebar').waitFor({ state: 'hidden' });
+    await window.keyboard.press('Control+b');
+    await window.locator('#sidebar').waitFor({ state: 'visible' });
 
     await window.getByRole('button', { name: '终端', exact: true }).click();
+    await window.locator('#project-tree .project-group').first().waitFor();
+
+    await window.keyboard.press('Control+k');
+    await window.locator('#command-palette').waitFor({ state: 'visible' });
+    await window.locator('#palette-input').fill('Tokyo Night');
+    await window.keyboard.press('Enter');
+    await window.waitForFunction(() => document.getElementById('status-theme')?.textContent === 'Tokyo Night');
+
+    // Appearance popover: switch back to Graphite, test font zoom & line height
+    await window.getByRole('button', { name: '终端外观设置', exact: true }).click();
+    await window.locator('#appearance-popover').waitFor({ state: 'visible' });
+    await window.locator('#theme-list').getByRole('button', { name: 'Graphite', exact: true }).click();
+    assert.equal(await window.locator('#status-theme').textContent(), 'Graphite');
+    await window.getByRole('button', { name: '放大字号', exact: true }).click();
+    assert.equal(await window.locator('#status-font').textContent(), '15px');
+    await window.locator('#font-reset').click();
+    assert.equal(await window.locator('#status-font').textContent(), '14px');
+    await window.locator('#line-height-list').getByRole('button', { name: '紧凑', exact: true }).click();
+    await window.locator('#line-height-list').getByRole('button', { name: '标准', exact: true }).click();
+    await window.keyboard.press('Escape');
+
+    // 3. Open PowerShell via New Conversation popover
+    await window.getByRole('button', { name: '新建对话', exact: true }).click();
+    await window.locator('#new-conv-popover').waitFor({ state: 'visible' });
+    await window.locator('#new-conv-list').getByRole('button', { name: /PowerShell/ }).first().click();
+
     const screen = window.locator('.terminal-pane:visible .xterm-rows > div');
     await screen.filter({ hasText: /^PS .*?>/ }).first().waitFor();
+    await window.locator('#status-dims').waitFor({ state: 'visible' });
+
     async function paste(text) {
       await window.evaluate((value) => {
         const textarea = document.querySelector('.terminal-pane:not([hidden]) textarea');
@@ -59,23 +85,36 @@ async function smoke() {
         textarea.dispatchEvent(new ClipboardEvent('paste', { clipboardData: clipboard, bubbles: true, cancelable: true }));
       }, text);
     }
+
     await window.keyboard.insertText("Write-Output ('MOTION' + '_PTY_OK')");
     await window.keyboard.press('Enter');
     await screen.filter({ hasText: /^MOTION_PTY_OK\s*$/ }).waitFor();
-    if (agyVersion) {
-      await window.keyboard.insertText('agy --version');
-      await window.keyboard.press('Enter');
-      await screen.filter({ hasText: agyVersion }).first().waitFor();
-    }
 
-    await window.getByRole('button', { name: '动画库', exact: true }).click();
+    // Terminal search (Ctrl+F)
+    await window.keyboard.press('Control+f');
+    await window.locator('#search-bar').waitFor({ state: 'visible' });
+    await window.locator('#search-input').fill('MOTION_PTY_OK');
+    await window.waitForFunction(() => /^\d+\/[1-9]\d*$/.test(document.getElementById('search-count')?.textContent || ''));
+    await window.keyboard.press('Escape');
+    await window.locator('#search-bar').waitFor({ state: 'hidden' });
+
+    // Tab rename via double-click
+    await window.locator('.session-tab-btn').first().dblclick();
+    await window.locator('.session-rename-input').fill('主工作台');
+    await window.keyboard.press('Enter');
+    await window.getByRole('button', { name: '关闭 主工作台 会话' }).waitFor();
+
+    // Launchpad roundtrip preserves session
+    await window.getByRole('button', { name: '启动台', exact: true }).click();
     await window.getByRole('button', { name: '终端', exact: true }).click();
     await screen.filter({ hasText: /^MOTION_PTY_OK\s*$/ }).waitFor();
 
+    // ConPTY backpressure stress test
     await window.keyboard.insertText('1..60000 | ForEach-Object { "FLOW_$_" }');
     await window.keyboard.press('Enter');
     await screen.filter({ hasText: /^FLOW_60000\s*$/ }).first().waitFor({ timeout: 30000 });
 
+    // Paste normal + oversize limit
     await paste("Write-Output 'PASTE_OK'");
     await window.keyboard.press('Enter');
     await screen.filter({ hasText: /^PASTE_OK\s*$/ }).first().waitFor();
@@ -86,31 +125,34 @@ async function smoke() {
     await window.keyboard.press('Enter');
     await screen.filter({ hasText: /^PASTE_LIMIT_OK\s*$/ }).first().waitFor();
 
+    // Exit & one-click restart
     await window.keyboard.insertText('exit');
     await window.keyboard.press('Enter');
     await window.getByText('进程已退出 · 0', { exact: true }).waitFor();
-    await window.getByRole('button', { name: '关闭 PowerShell 会话' }).click();
-    await window.getByText('打开 PowerShell 或从动画库启动 AI CLI。').waitFor();
+    await window.getByRole('button', { name: '重启会话', exact: true }).click();
+    await window.locator('#terminal-status').waitFor({ state: 'hidden' });
+    await window.keyboard.insertText("Write-Output 'RESTART_OK'");
+    await window.keyboard.press('Enter');
+    await screen.filter({ hasText: /^RESTART_OK\s*$/ }).first().waitFor();
+    if (process.env.MOTION_PREVIEWS) await window.screenshot({ path: path.join(dist, 'preview-terminal.png') });
 
-    await window.getByRole('button', { name: '动画库', exact: true }).click();
-    await window.getByRole('button', { name: /Pi 字符脉冲/ }).click();
-    if (await window.getByRole('button', { name: '运行 Pi' }).isEnabled()) {
-      await window.getByRole('button', { name: '运行 Pi' }).click();
+    await window.getByRole('button', { name: '关闭 主工作台 会话' }).click();
+    await window.locator('#terminal-empty').waitFor({ state: 'visible' });
+
+    // Optional local Pi CLI launch from Launchpad
+    await window.getByRole('button', { name: '启动台', exact: true }).click();
+    const piCard = window.locator('.cli-card', { hasText: 'Pi' }).first();
+    const piStart = piCard.getByRole('button', { name: '新建对话', exact: true });
+    if (await piStart.isVisible()) {
+      await piStart.click();
       await window.getByRole('button', { name: '关闭 Pi 会话' }).waitFor();
       await screen.filter({ hasText: /pi v\d|pi \(v?\d|\/login|no models available/i }).first().waitFor();
       await window.getByRole('button', { name: '关闭 Pi 会话' }).click();
-      console.log('Pi CLI started in the embedded terminal.');
+      console.log('Pi CLI started from Launchpad in the embedded terminal.');
     }
-    if (agyVersion) {
-      await window.getByRole('button', { name: '动画库', exact: true }).click();
-      await window.getByRole('button', { name: /Antigravity 棱镜扫描/ }).click();
-      await window.getByRole('button', { name: '运行 Antigravity' }).click();
-      await screen.filter({ hasText: /antigravity|workspace trust|color scheme|sign in/i }).first().waitFor();
-      await window.getByRole('button', { name: '关闭 Antigravity 会话' }).click();
-      console.log(`Antigravity CLI ${agyVersion} resolved in PowerShell and started from the preset.`);
-    }
+
     assert.deepEqual(errors, []);
-    console.log('Verified animation controls, Windows ConPTY, and terminal session lifecycle.');
+    console.log('Verified CLI Launchpad, project/history tree, themes, popovers, command palette, ConPTY flow, search, rename, and restart.');
   } finally {
     if (app) await app.close();
     await rm(profile, { recursive: true, force: true, maxRetries: 8, retryDelay: 150 });

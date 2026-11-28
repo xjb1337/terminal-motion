@@ -1,12 +1,19 @@
 # Terminal Motion
 
-Windows x64 桌面终端。动画库内置 Pi 的字符脉冲、Antigravity 的棱镜扫描和 Codex 的流式光标，均为可离线播放的原创预设。
+Windows x64 **AI CLI 启动台与项目对话终端工作台**，围绕日常 AI 编码 CLI 与多项目对话管理设计，零构建、轻量离线运行。
 
-- 在动画库切换预设，使用暂停、重播、倍速和阶段按钮控制播放。
-- 在「终端」中运行 PowerShell。应用会读取当前进程及 Windows 用户和系统的 `PATH`，也会检查 Antigravity CLI 的默认安装目录。检测到 `pi`、`agy` 或 `codex` 后，可以从预设页打开相应 CLI 会话。
-- 解压便携包后，双击 `TerminalMotion.exe`。运行时请保留同目录的 `resources` 和其余文件。
+## 核心能力
 
-开发与打包使用 Node.js 22.12 或更高版本。在 Windows x64 上执行：
+- **CLI 启动台**：统一管理 **Pi**、**Antigravity**、**Codex**、**Claude Code**、**Gemini CLI**、**OpenCode** 6 款主流 AI CLI；自动探测本地安装状态与版本号，已安装项支持「新建对话 / 续聊上次 / 一键更新」，未安装项支持在内置终端透明执行「一键安装」并在完成后自动刷新检测。
+- **项目与双层对话侧栏**：支持添加、置顶与筛选项目目录，自动从本机 CLI 会话中发现曾工作过的项目并读取 Git 当前分支；在项目树下分层展示「活跃对话」与自动扫描的「本机历史对话」（Codex / Claude Code / Pi / Antigravity），点击历史记录直接用对应 CLI 参数续聊。
+- **精致终端工作台**：
+  - 自动探测 PowerShell 7 (`pwsh`)、Windows PowerShell、Command Prompt 与 Git Bash；
+  - 内置 4 套暗色终端配色（Graphite / Tokyo Night / Catppuccin / Nord）、字号与行高调节、底部极简状态栏（路径、Git 分支、状态与行列数）；
+  - 配备「+ 新建对话」锚定菜单、终端内搜索（`Ctrl+F`）、右键智能复制/粘贴、双击标签重命名、退出一键重启与 `Ctrl+K` 全局命令面板。
+
+## 开发与打包
+
+使用 Node.js 22.12 或更高版本，在 Windows x64 上执行：
 
 ```powershell
 npm ci
@@ -15,6 +22,6 @@ npm test
 npm run package
 ```
 
-`npm run package` 会生成应用目录、`dist/TerminalMotion-Windows-x64.zip` 便携包及对应的 `.sha256` 校验文件。
-
-动画预设和绘制函数位于 `src/animations.js`。CLI 快捷入口在 `src/main.cjs` 中配置。
+- CLI 目录与安装/续聊配置：`src/cli-catalog.cjs`
+- 本机历史对话与 Git 分支扫描：`src/history-scanner.cjs`
+- 终端主题、搜索与命令面板：`src/terminal-themes.js`、`src/terminal-search.js`、`src/command-palette.js`
