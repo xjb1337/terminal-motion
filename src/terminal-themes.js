@@ -3,13 +3,14 @@ const TERMINAL_THEMES = [
     id: 'graphite',
     name: 'Graphite',
     swatch: '#0a0b0d',
-    accent: '#9aefd1',
+    accent: '#828fff',
+    accentSolid: '#5e6ad2',
     theme: {
       background: '#0a0b0d',
       foreground: '#eef1f4',
-      cursor: '#9aefd1',
+      cursor: '#828fff',
       cursorAccent: '#0a0b0d',
-      selectionBackground: 'rgba(154, 239, 209, 0.22)',
+      selectionBackground: 'rgba(130, 143, 255, 0.24)',
       black: '#1c1e22',
       red: '#e57373',
       green: '#78d99c',
@@ -33,6 +34,7 @@ const TERMINAL_THEMES = [
     name: 'Tokyo Night',
     swatch: '#13151f',
     accent: '#7aa2f7',
+    accentSolid: '#4c6ef5',
     theme: {
       background: '#13151f',
       foreground: '#c8d3f5',
@@ -62,6 +64,7 @@ const TERMINAL_THEMES = [
     name: 'Catppuccin',
     swatch: '#181825',
     accent: '#cba6f7',
+    accentSolid: '#7e57c2',
     theme: {
       background: '#181825',
       foreground: '#cdd6f4',
@@ -91,6 +94,7 @@ const TERMINAL_THEMES = [
     name: 'Nord',
     swatch: '#1e232c',
     accent: '#88c0d0',
+    accentSolid: '#3f788c',
     theme: {
       background: '#1e232c',
       foreground: '#e5e9f0',

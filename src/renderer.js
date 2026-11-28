@@ -21,6 +21,7 @@ let sidebarCollapsed = localStorage.getItem('motion-sidebar-collapsed') === '1';
 let launchpadFilter = 'all';
 let sidebarFilter = '';
 let initialViewResolved = false;
+let initialExpandedResolved = false;
 
 const savedFontSize = Number(localStorage.getItem('motion-font-size'));
 let fontSize = Number.isInteger(savedFontSize) && savedFontSize >= minFontSize && savedFontSize <= maxFontSize ? savedFontSize : 14;
@@ -77,6 +78,47 @@ function hexToRgbTuple(hex) {
     parseInt(clean.slice(2, 4), 16),
     parseInt(clean.slice(4, 6), 16),
   ].join(', ');
+}
+
+const SVG_NS = 'http://www.w3.org/2000/svg';
+
+function createSvgIcon(paths, size = 13, { filled = false, className = '' } = {}) {
+  const svg = document.createElementNS(SVG_NS, 'svg');
+  svg.setAttribute('viewBox', '0 0 16 16');
+  svg.setAttribute('width', String(size));
+  svg.setAttribute('height', String(size));
+  svg.setAttribute('fill', filled ? 'currentColor' : 'none');
+  svg.setAttribute('stroke', 'currentColor');
+  svg.setAttribute('stroke-width', '1.5');
+  svg.setAttribute('stroke-linecap', 'round');
+  svg.setAttribute('stroke-linejoin', 'round');
+  svg.setAttribute('aria-hidden', 'true');
+  if (className) svg.setAttribute('class', className);
+  for (const d of paths) {
+    const p = document.createElementNS(SVG_NS, 'path');
+    p.setAttribute('d', d);
+    svg.append(p);
+  }
+  return svg;
+}
+
+const ICONS = {
+  chevron: ['M4.5 6.2 8 9.8l3.5-3.6'],
+  folder: ['M2.2 4.3a1.3 1.3 0 0 1 1.3-1.3h2.6l1.3 1.4h5.1a1.3 1.3 0 0 1 1.3 1.3v6a1.3 1.3 0 0 1-1.3 1.3h-9a1.3 1.3 0 0 1-1.3-1.3z'],
+  branch: ['M5 4.6v6.8', 'M5 10.2c3.2 0 5.8-1.1 5.8-4.2', 'M5 4.6a1.4 1.4 0 1 0 0-2.8 1.4 1.4 0 0 0 0 2.8z', 'M10.8 6a1.4 1.4 0 1 0 0-2.8 1.4 1.4 0 0 0 0 2.8z', 'M5 14.2a1.4 1.4 0 1 0 0-2.8 1.4 1.4 0 0 0 0 2.8z'],
+  plus: ['M8 3.2v9.6', 'M3.2 8h9.6'],
+  star: ['M8 2.4l1.65 3.34 3.68.54-2.66 2.6.63 3.66L8 10.8l-3.3 1.74.63-3.66-2.66-2.6 3.68-.54z'],
+  close: ['M4.5 4.5l7 7', 'M11.5 4.5l-7 7'],
+};
+
+function renderBranchContent(el, branch) {
+  el.replaceChildren();
+  if (!branch) {
+    el.hidden = true;
+    return;
+  }
+  el.hidden = false;
+  el.append(createSvgIcon(ICONS.branch, 11), document.createTextNode(branch));
 }
 
 function textSpan(className, text) {
@@ -148,11 +190,15 @@ function getAllProjects() {
 
   return Array.from(map.values()).sort((a, b) => {
     if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
-    const aActive = a.key === normalizeKey(activeProject);
-    const bActive = b.key === normalizeKey(activeProject);
-    if (aActive !== bActive) return aActive ? -1 : 1;
     if (b.lastActive !== a.lastActive) return b.lastActive - a.lastActive;
     return shortDirName(a.path).localeCompare(shortDirName(b.path));
+  });
+}
+
+function syncActiveProjectInTree() {
+  const activeKey = normalizeKey(activeProject);
+  document.querySelectorAll('#project-tree .project-row').forEach((row) => {
+    row.dataset.active = String(row.dataset.projectKey === activeKey);
   });
 }
 
@@ -231,13 +277,11 @@ function syncProjectHeaders() {
 
   $('active-project-name').textContent = label;
   $('active-project-chip').title = cwd || '~';
-  $('active-project-branch').textContent = branch ? `⎇ ${branch}` : '';
-  $('active-project-branch').hidden = !branch;
+  renderBranchContent($('active-project-branch'), branch);
 
   $('empty-project-name').textContent = shortDirName(activeProject || homeDir);
   const emptyBranch = getGitBranch(activeProject || homeDir);
-  $('empty-project-branch').textContent = emptyBranch ? `⎇ ${emptyBranch}` : '';
-  $('empty-project-branch').hidden = !emptyBranch;
+  renderBranchContent($('empty-project-branch'), emptyBranch);
 
   $('launchpad-project-label').textContent = shortDirName(activeProject || homeDir);
   $('launchpad-pick-project').title = `目标项目：${activeProject || homeDir || '~'}`;
@@ -249,8 +293,7 @@ function updateStatusBar() {
   const branch = active?.gitBranch || getGitBranch(cwd);
   $('status-cwd').textContent = cwd;
   $('status-cwd').title = cwd;
-  $('status-branch').textContent = branch ? `⎇ ${branch}` : '';
-  $('status-branch').hidden = !branch;
+  renderBranchContent($('status-branch'), branch);
   if (active) {
     const stateLabel = active.ended ? '已退出' : '运行中';
     $('status-target').textContent = `${active.title} · ${stateLabel}`;
@@ -299,8 +342,6 @@ function renderProjectTree() {
   const query = sidebarFilter.trim().toLowerCase();
   const projects = getAllProjects();
 
-  if (activeProject) expandedProjects.add(normalizeKey(activeProject));
-
   for (const project of projects) {
     const branch = getGitBranch(project.path);
     const projectSessions = Array.from(sessions.values()).filter((s) => normalizeKey(s.cwd) === project.key);
@@ -321,37 +362,45 @@ function renderProjectTree() {
 
     if (query && !projectMatches && !visibleSessions.length && !visibleHistory.length) continue;
 
-    const isExpanded = Boolean(query) || expandedProjects.has(project.key) || projectSessions.length > 0;
+    const isExpanded = Boolean(query) || expandedProjects.has(project.key);
     const isActive = project.key === normalizeKey(activeProject);
 
-    const group = document.createElement('div');
+    const group = document.createElement('details');
     group.className = 'project-group';
+    group.open = isExpanded;
 
-    const row = document.createElement('div');
+    const row = document.createElement('summary');
     row.className = 'project-row';
     row.dataset.active = String(isActive);
+    row.dataset.projectKey = project.key;
+    row.title = project.path;
 
-    const selectBtn = button('', () => {
-      if (isActive && !query) {
-        if (expandedProjects.has(project.key)) expandedProjects.delete(project.key);
-        else expandedProjects.add(project.key);
-        renderProjectTree();
-      } else {
-        setActiveProject(project.path, { expand: true });
-      }
-    });
-    selectBtn.className = 'project-select-btn';
-    selectBtn.title = project.path;
-    selectBtn.append(
-      textSpan('project-chevron', isExpanded ? '▾' : '▸'),
-      textSpan('project-name', projectName),
-    );
-    if (branch) selectBtn.append(textSpan('branch-badge', branch));
+    const chevron = document.createElement('span');
+    chevron.className = 'project-chevron';
+    chevron.append(createSvgIcon(ICONS.chevron, 12));
+
+    const folderIcon = createSvgIcon(ICONS.folder, 13, { className: 'project-folder-icon' });
+    row.append(chevron, folderIcon, textSpan('project-name', projectName));
+
+    if (projectSessions.length > 0) {
+      const livePill = textSpan('project-live-count', String(projectSessions.length));
+      livePill.title = `${projectSessions.length} 个活跃对话`;
+      row.append(livePill);
+    }
+
+    if (branch) {
+      const branchBadge = document.createElement('span');
+      branchBadge.className = 'branch-badge';
+      renderBranchContent(branchBadge, branch);
+      row.append(branchBadge);
+    }
 
     const actions = document.createElement('div');
     actions.className = 'project-row-actions';
 
-    const quickNew = button('+', () => {
+    const quickNew = button('', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
       setActiveProject(project.path, { expand: true });
       const firstCli = catalog.find((c) => c.installed);
       if (firstCli) openSession(firstCli.id, firstCli.name, { cwd: project.path });
@@ -360,69 +409,93 @@ function renderProjectTree() {
     quickNew.className = 'icon-btn mini';
     quickNew.title = `在 ${projectName} 中快速启动`;
     quickNew.setAttribute('aria-label', `在 ${projectName} 中新建对话`);
+    quickNew.append(createSvgIcon(ICONS.plus, 12));
 
-    const pinBtn = button('★', () => togglePinProject(project.path));
+    const pinBtn = button('', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      togglePinProject(project.path);
+    });
     pinBtn.className = 'icon-btn mini project-pin';
     pinBtn.dataset.pinned = String(project.pinned);
     pinBtn.title = project.pinned ? '取消置顶' : '置顶项目';
     pinBtn.setAttribute('aria-label', project.pinned ? `取消置顶 ${projectName}` : `置顶 ${projectName}`);
+    pinBtn.append(createSvgIcon(ICONS.star, 12, { filled: project.pinned }));
 
     actions.append(quickNew, pinBtn);
 
     if (!homeDir || project.key !== normalizeKey(homeDir)) {
-      const rmBtn = button('×', () => removeProject(project.path));
+      const rmBtn = button('', (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        removeProject(project.path);
+      });
       rmBtn.className = 'icon-btn mini';
       rmBtn.title = '从列表移除';
       rmBtn.setAttribute('aria-label', `移除 ${projectName}`);
+      rmBtn.append(createSvgIcon(ICONS.close, 12));
       actions.append(rmBtn);
     }
 
-    row.append(selectBtn, actions);
+    row.append(actions);
     group.append(row);
 
-    if (isExpanded) {
-      const children = document.createElement('div');
-      children.className = 'project-children';
-
-      for (const session of visibleSessions) {
-        const cli = getCliById(session.target);
-        const convBtn = button('', () => {
-          setView('terminal');
-          selectSession(session);
-        });
-        convBtn.className = 'conv-row';
-        convBtn.setAttribute('aria-current', String(session === active));
-        const glyph = textSpan('conv-glyph', cli?.mark || '›_');
-        if (cli?.color) glyph.style.setProperty('--item-color', cli.color);
-        const dot = textSpan('conv-dot', '');
-        dot.dataset.ended = String(session.ended);
-        convBtn.append(glyph, textSpan('conv-title', session.title), dot);
-        children.append(convBtn);
-      }
-
-      if (visibleHistory.length) {
-        children.append(textSpan('tree-sublabel', '历史对话'));
-        for (const conv of visibleHistory) {
-          const cli = getCliById(conv.cliId);
-          const convBtn = button('', () => resumeHistoryConversation(conv, project.path));
-          convBtn.className = 'conv-row';
-          convBtn.title = `${cli?.name || conv.cliId} · 点击恢复对话`;
-          const glyph = textSpan('conv-glyph', cli?.mark || '›_');
-          if (cli?.color) glyph.style.setProperty('--item-color', cli.color);
-          convBtn.append(
-            glyph,
-            textSpan('conv-title', conv.title),
-            textSpan('conv-meta', formatRelativeTime(conv.updatedAt)),
-          );
-          children.append(convBtn);
+    group.addEventListener('toggle', () => {
+      if (sidebarFilter.trim()) return;
+      if (group.open) {
+        expandedProjects.add(project.key);
+        if (normalizeKey(activeProject) !== project.key) {
+          activeProject = project.path;
+          localStorage.setItem('motion-active-project', project.path);
+          syncActiveProjectInTree();
+          syncProjectHeaders();
+          renderEmptyStateActions();
         }
-      } else if (!visibleSessions.length) {
-        children.append(textSpan('tree-empty-hint', '暂无活跃或历史对话'));
+      } else {
+        expandedProjects.delete(project.key);
       }
+    });
 
-      group.append(children);
+    const children = document.createElement('div');
+    children.className = 'project-children';
+
+    for (const session of visibleSessions) {
+      const cli = getCliById(session.target);
+      const convBtn = button('', () => {
+        setView('terminal');
+        selectSession(session);
+      });
+      convBtn.className = 'conv-row';
+      convBtn.setAttribute('aria-current', String(session === active));
+      const glyph = textSpan('conv-glyph', cli?.mark || '›_');
+      if (cli?.color) glyph.style.setProperty('--item-color', cli.color);
+      const dot = textSpan('conv-dot', '');
+      dot.dataset.ended = String(session.ended);
+      convBtn.append(glyph, textSpan('conv-title', session.title), dot);
+      children.append(convBtn);
     }
 
+    if (visibleHistory.length) {
+      children.append(textSpan('tree-sublabel', '历史对话'));
+      for (const conv of visibleHistory) {
+        const cli = getCliById(conv.cliId);
+        const convBtn = button('', () => resumeHistoryConversation(conv, project.path));
+        convBtn.className = 'conv-row';
+        convBtn.title = `${cli?.name || conv.cliId} · 点击恢复对话`;
+        const glyph = textSpan('conv-glyph', cli?.mark || '›_');
+        if (cli?.color) glyph.style.setProperty('--item-color', cli.color);
+        convBtn.append(
+          glyph,
+          textSpan('conv-title', conv.title),
+          textSpan('conv-meta', formatRelativeTime(conv.updatedAt)),
+        );
+        children.append(convBtn);
+      }
+    } else if (!visibleSessions.length) {
+      children.append(textSpan('tree-empty-hint', '暂无活跃或历史对话'));
+    }
+
+    group.append(children);
     container.append(group);
   }
 
@@ -498,6 +571,7 @@ function renderLaunchpad() {
   for (const item of filtered) {
     const card = document.createElement('article');
     card.className = 'cli-card';
+    card.dataset.installed = String(item.installed);
     card.style.setProperty('--cli-color', item.color);
 
     const top = document.createElement('div');
@@ -548,14 +622,14 @@ function renderLaunchpad() {
       actions.append(startBtn, continueBtn, updateBtn);
     } else {
       const installBtn = button('一键安装', () => openManagedTask(item, 'install'));
-      installBtn.className = 'button primary compact';
+      installBtn.className = 'button accent-soft compact';
       const copyBtn = button('复制命令', async () => {
         await navigator.clipboard.writeText(item.installCommand).catch(() => {});
         const prev = copyBtn.textContent;
         copyBtn.textContent = '已复制';
         setTimeout(() => { copyBtn.textContent = prev; }, 1400);
       });
-      copyBtn.className = 'button secondary compact';
+      copyBtn.className = 'button ghost compact';
       actions.append(installBtn, copyBtn);
     }
 
@@ -666,6 +740,7 @@ function renderEmptyStateActions() {
 function applyAppearance() {
   document.documentElement.style.setProperty('--term-bg', activeTheme.theme.background);
   document.documentElement.style.setProperty('--accent', activeTheme.accent);
+  document.documentElement.style.setProperty('--accent-solid', activeTheme.accentSolid || activeTheme.accent);
   document.documentElement.style.setProperty('--accent-rgb', hexToRgbTuple(activeTheme.accent));
 
   $('font-reset').textContent = `${fontSize}px`;
@@ -994,10 +1069,11 @@ async function openSession(target, title, options = {}) {
   }
   tab.append(titleEl);
 
-  const closeBtn = button('×', () => removeSession(session));
+  const closeBtn = button('', () => removeSession(session));
   closeBtn.className = 'close';
   closeBtn.disabled = true;
   closeBtn.setAttribute('aria-label', `关闭 ${title} 会话`);
+  closeBtn.append(createSvgIcon(ICONS.close, 11));
   wrapper.append(tab, closeBtn);
   $('session-list').append(wrapper);
 
@@ -1320,7 +1396,10 @@ async function refreshWorkspaceData() {
   if (!activeProject) {
     activeProject = discoveredProjects[0]?.path || savedProjects[0]?.path || homeDir;
   }
-  if (activeProject) expandedProjects.add(normalizeKey(activeProject));
+  if (!initialExpandedResolved && activeProject) {
+    initialExpandedResolved = true;
+    expandedProjects.add(normalizeKey(activeProject));
+  }
 
   syncProjectHeaders();
   renderNewConvPopover();

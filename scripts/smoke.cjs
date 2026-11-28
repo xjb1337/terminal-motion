@@ -47,7 +47,14 @@ async function smoke() {
     await window.locator('#sidebar').waitFor({ state: 'visible' });
 
     await window.getByRole('button', { name: '终端', exact: true }).click();
-    await window.locator('#project-tree .project-group').first().waitFor();
+    const firstProject = window.locator('#project-tree .project-group').first();
+    await firstProject.waitFor();
+    // Verify project expand/collapse toggle works cleanly on repeated clicks
+    const initialOpen = await firstProject.evaluate((el) => el.open);
+    await firstProject.locator(':scope > summary').click();
+    assert.equal(await firstProject.evaluate((el) => el.open), !initialOpen);
+    await firstProject.locator(':scope > summary').click();
+    assert.equal(await firstProject.evaluate((el) => el.open), initialOpen);
 
     await window.keyboard.press('Control+k');
     await window.locator('#command-palette').waitFor({ state: 'visible' });
@@ -134,6 +141,15 @@ async function smoke() {
     await window.keyboard.insertText("Write-Output 'RESTART_OK'");
     await window.keyboard.press('Enter');
     await screen.filter({ hasText: /^RESTART_OK\s*$/ }).first().waitFor();
+
+    // Verify active project with a running session can also be collapsed and re-expanded
+    const activeProjectDetails = window.locator('#project-tree .project-group:has(> summary[data-active="true"])').first();
+    assert.equal(await activeProjectDetails.evaluate((el) => el.open), true);
+    await activeProjectDetails.locator(':scope > summary').click();
+    assert.equal(await activeProjectDetails.evaluate((el) => el.open), false);
+    await activeProjectDetails.locator(':scope > summary').click();
+    assert.equal(await activeProjectDetails.evaluate((el) => el.open), true);
+
     if (process.env.MOTION_PREVIEWS) await window.screenshot({ path: path.join(dist, 'preview-terminal.png') });
 
     await window.getByRole('button', { name: '关闭 主工作台 会话' }).click();
