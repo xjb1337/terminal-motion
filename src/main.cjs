@@ -1,28 +1,52 @@
-const { app, BrowserWindow, ipcMain, Menu } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain, Menu } = require('electron');
 const { execFile } = require('node:child_process');
-const { stat } = require('node:fs/promises');
+const { readFile, stat, writeFile } = require('node:fs/promises');
 const { promisify } = require('node:util');
 const path = require('node:path');
 const os = require('node:os');
 const pty = require('node-pty');
 
+const { CLI_CATALOG, CLI_MAP, buildLaunchArgs, getManagedScript } = require('./cli-catalog.cjs');
+const { readGitBranch, scanAllHistory } = require('./history-scanner.cjs');
+
 const runFile = promisify(execFile);
 const system = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32');
 const powershell = path.join(system, 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+const cmdExe = path.join(system, 'cmd.exe');
 const pathKey = Object.keys(process.env).find((key) => key.toLowerCase() === 'path') || 'Path';
 const readWindowsPath = [
   '[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)',
   "[Console]::WriteLine([Environment]::GetEnvironmentVariable('Path', 'Machine'))",
   "[Console]::WriteLine([Environment]::GetEnvironmentVariable('Path', 'User'))",
 ].join('; ');
-const agyBin = path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'), 'agy', 'bin');
-const cliNames = new Map([['pi', 'pi'], ['antigravity', 'agy'], ['codex', 'codex']]);
+const localAppData = process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local');
+const agyBin = path.join(localAppData, 'agy', 'bin');
+const userLocalBin = path.join(os.homedir(), '.local', 'bin');
+
 const sessions = new Map();
 const outputHighWatermark = 512 * 1024;
 const outputLowWatermark = 128 * 1024;
+const maxSessions = 8;
+
 let mainWindow;
 let terminalEnvironmentCache;
 let terminalEnvironmentPending;
+let shellsCache;
+
+async function isFile(filePath) {
+  const info = await stat(filePath).catch(() => undefined);
+  return Boolean(info?.isFile());
+}
+
+async function isDirectory(dirPath) {
+  if (typeof dirPath !== 'string' || !dirPath.trim()) return false;
+  const info = await stat(dirPath).catch(() => undefined);
+  return Boolean(info?.isDirectory());
+}
+
+function quotePs(value) {
+  return `'${String(value).replaceAll("'", "''")}'`;
+}
 
 async function readTerminalEnvironment() {
   const env = { ...process.env, TERM: 'xterm-256color', COLORTERM: 'truecolor' };
@@ -34,10 +58,10 @@ async function readTerminalEnvironment() {
     });
     registered = stdout.trim().split(/[;\r\n]+/).map((dir) => dir.trim()).filter(Boolean);
   } catch {
-    // Inherited paths and the official Antigravity location still work.
+    // Inherited paths and standard local bin folders still work.
   }
-  const agyExecutable = await stat(path.join(agyBin, 'agy.exe')).catch(() => undefined);
-  if (agyExecutable?.isFile()) registered.push(agyBin);
+  if (await isFile(path.join(agyBin, 'agy.exe'))) registered.push(agyBin);
+  if (await isDirectory(userLocalBin)) registered.push(userLocalBin);
   const inherited = (env[pathKey] || '').split(';');
   env[pathKey] = Array.from(new Set([...inherited, ...registered].filter(Boolean))).join(';');
   return env;
@@ -70,6 +94,72 @@ async function findCli(name, env) {
   } catch {
     return undefined;
   }
+}
+
+async function readCliVersion(file, versionArgs, env) {
+  if (!file || !versionArgs?.length) return '';
+  try {
+    let result;
+    if (/\.exe$/i.test(file)) {
+      result = await runFile(file, versionArgs, { env, windowsHide: true, timeout: 2200 });
+    } else {
+      const cmd = `& ${quotePs(file)} ${versionArgs.map(quotePs).join(' ')}`;
+      result = await runFile(powershell, [
+        '-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand',
+        Buffer.from(cmd, 'utf16le').toString('base64'),
+      ], { env, windowsHide: true, timeout: 2500 });
+    }
+    const line = `${result.stdout || ''}\n${result.stderr || ''}`
+      .split(/\r?\n/)
+      .map((item) => item.trim())
+      .find(Boolean);
+    return line ? line.slice(0, 42) : '';
+  } catch {
+    return '';
+  }
+}
+
+async function findGitBash(env) {
+  const candidates = [
+    path.join(process.env.ProgramFiles || 'C:\\Program Files', 'Git', 'bin', 'bash.exe'),
+    path.join(process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)', 'Git', 'bin', 'bash.exe'),
+    path.join(localAppData, 'Programs', 'Git', 'bin', 'bash.exe'),
+  ];
+  for (const candidate of candidates) {
+    if (await isFile(candidate)) return candidate;
+  }
+  const fromPath = await findCli('bash', env);
+  if (fromPath && !fromPath.toLowerCase().startsWith(system.toLowerCase())) return fromPath;
+  return undefined;
+}
+
+async function detectShells(refresh = false) {
+  if (!refresh && shellsCache) return shellsCache;
+  const env = await terminalEnvironment(refresh);
+  const [pwshFromPath, gitBashPath, hasPowerShell, hasCmd] = await Promise.all([
+    findCli('pwsh', env),
+    findGitBash(env),
+    isFile(powershell),
+    isFile(cmdExe),
+  ]);
+  const defaultPwsh = path.join(process.env.ProgramFiles || 'C:\\Program Files', 'PowerShell', '7', 'pwsh.exe');
+  const pwshPath = pwshFromPath || ((await isFile(defaultPwsh)) ? defaultPwsh : undefined);
+
+  const detected = [];
+  if (pwshPath) {
+    detected.push({ id: 'pwsh', label: 'PowerShell 7', shortLabel: 'pwsh', executable: pwshPath, args: ['-NoLogo', '-NoProfile'] });
+  }
+  if (hasPowerShell) {
+    detected.push({ id: 'powershell', label: 'PowerShell', shortLabel: 'PS', executable: powershell, args: ['-NoLogo', '-NoProfile'] });
+  }
+  if (hasCmd) {
+    detected.push({ id: 'cmd', label: 'Command Prompt', shortLabel: 'CMD', executable: cmdExe, args: [] });
+  }
+  if (gitBashPath) {
+    detected.push({ id: 'gitbash', label: 'Git Bash', shortLabel: 'Bash', executable: gitBashPath, args: ['--login', '-i'] });
+  }
+  shellsCache = detected;
+  return detected;
 }
 
 function dimensions(cols, rows) {
@@ -110,68 +200,169 @@ function closeSessions() {
   for (const id of sessions.keys()) closeSession(id);
 }
 
-ipcMain.handle('motion:availability', async (event) => {
-  if (!isLocal(event)) return {};
+async function readWindowState() {
+  const file = path.join(app.getPath('userData'), 'window-state.json');
+  try {
+    const raw = JSON.parse(await readFile(file, 'utf8'));
+    const width = Number.isInteger(raw.width) && raw.width >= 820 && raw.width <= 3840 ? raw.width : 1320;
+    const height = Number.isInteger(raw.height) && raw.height >= 620 && raw.height <= 2160 ? raw.height : 860;
+    return { width, height, maximized: Boolean(raw.maximized) };
+  } catch {
+    return { width: 1320, height: 860, maximized: false };
+  }
+}
+
+async function saveWindowState(win) {
+  if (!win || win.isDestroyed()) return;
+  const file = path.join(app.getPath('userData'), 'window-state.json');
+  const bounds = win.getNormalBounds();
+  const payload = {
+    width: Math.round(bounds.width),
+    height: Math.round(bounds.height),
+    maximized: win.isMaximized(),
+  };
+  await writeFile(file, JSON.stringify(payload), 'utf8').catch(() => {});
+}
+
+ipcMain.handle('motion:catalog', async (event) => {
+  if (!isLocal(event)) return [];
   const env = await terminalEnvironment(true);
-  const entries = await Promise.all(Array.from(cliNames, async ([id, name]) => [id, Boolean(await findCli(name, env))]));
+  return Promise.all(CLI_CATALOG.map(async (item) => {
+    const file = await findCli(item.command, env);
+    const version = file ? await readCliVersion(file, item.versionArgs, env) : '';
+    return {
+      id: item.id,
+      name: item.name,
+      command: item.command,
+      mark: item.mark,
+      color: item.color,
+      rgb: item.rgb,
+      tagline: item.tagline,
+      installCommand: item.installCommand,
+      updateCommand: item.updateCommand,
+      installed: Boolean(file),
+      path: file || '',
+      version,
+    };
+  }));
+});
+
+ipcMain.handle('motion:shells', async (event) => {
+  if (!isLocal(event)) return { homeDir: os.homedir(), shells: [] };
+  const detected = await detectShells(true);
+  return {
+    homeDir: os.homedir(),
+    shells: detected.map(({ id, label, shortLabel }) => ({ id, label, shortLabel })),
+  };
+});
+
+ipcMain.handle('motion:history', async (event) => {
+  if (!isLocal(event)) return { conversations: [], discoveredProjects: [] };
+  const env = await terminalEnvironment();
+  const agyExe = await findCli('agy', env);
+  return scanAllHistory({ homeDir: os.homedir(), agyExe, env });
+});
+
+ipcMain.handle('motion:git-branches', async (event, dirs) => {
+  if (!isLocal(event) || !Array.isArray(dirs)) return {};
+  const unique = Array.from(new Set(dirs.filter((item) => typeof item === 'string' && item.trim()))).slice(0, 30);
+  const entries = await Promise.all(unique.map(async (dir) => [dir, await readGitBranch(dir)]));
   return Object.fromEntries(entries);
 });
 
-ipcMain.handle('motion:start', async (event, { id, target, cols, rows }) => {
+ipcMain.handle('motion:pick-directory', async (event, defaultPath) => {
+  if (!isLocal(event) || !mainWindow) return { canceled: true };
+  const validDefault = (await isDirectory(defaultPath)) ? defaultPath : os.homedir();
+  const result = await dialog.showOpenDialog(mainWindow, {
+    title: '添加项目目录',
+    defaultPath: validDefault,
+    properties: ['openDirectory'],
+  });
+  if (result.canceled || !result.filePaths[0]) return { canceled: true };
+  return { canceled: false, path: result.filePaths[0] };
+});
+
+ipcMain.handle('motion:start', async (event, { id, target, shellId, cliId, mode, resumeId, action, cwd, cols, rows }) => {
   if (!isLocal(event) || !Number.isSafeInteger(id) || id < 1 || !dimensions(cols, rows)) {
     return { error: '终端参数无效。' };
   }
-  if (target !== 'shell' && !cliNames.has(target)) return { error: '未知的终端应用。' };
+  const isManagedTask = target === 'manage';
+  if (target !== 'shell' && !isManagedTask && !CLI_MAP.has(target)) {
+    return { error: '未知的终端应用。' };
+  }
   const window = mainWindow;
-  const args = ['-NoLogo', '-NoProfile'];
-  let executable = powershell;
   const env = await terminalEnvironment();
+  const resolvedCwd = (await isDirectory(cwd)) ? cwd : os.homedir();
 
-  if (target !== 'shell') {
-    const name = cliNames.get(target);
-    const file = await findCli(name, env);
-    if (!file) return { error: `未检测到 ${name}。请检查 CLI 的安装位置。` };
+  let executable = powershell;
+  let args = ['-NoLogo', '-NoProfile'];
+
+  if (target === 'shell') {
+    const detected = await detectShells();
+    const chosen = detected.find((item) => item.id === shellId) || detected[0];
+    if (chosen) {
+      executable = chosen.executable;
+      args = [...chosen.args];
+    }
+  } else if (isManagedTask) {
+    const scriptBody = getManagedScript(cliId, action);
+    if (!scriptBody) return { error: '未找到受支持的安装或更新命令。' };
+    const fullScript = [
+      `Write-Host ">>> ${scriptBody.replaceAll('"', '`"')}" -ForegroundColor Cyan`,
+      scriptBody,
+      'exit $LASTEXITCODE',
+    ].join('; ');
+    args = ['-NoLogo', '-NoProfile', '-EncodedCommand', Buffer.from(fullScript, 'utf16le').toString('base64')];
+  } else {
+    const cli = CLI_MAP.get(target);
+    const file = await findCli(cli.command, env);
+    if (!file) return { error: `未检测到 ${cli.command}，可在启动台一键安装。` };
+    const cliArgs = buildLaunchArgs(target, mode, resumeId);
     if (/\.exe$/i.test(file)) {
       executable = file;
+      args = cliArgs;
     } else {
-      // PowerShell invokes npm .cmd shims without interpreting shell syntax in their paths.
-      const script = `& '${file.replaceAll("'", "''")}'; exit $LASTEXITCODE`;
-      args.push('-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64'));
+      const argPart = cliArgs.length ? ` ${cliArgs.map(quotePs).join(' ')}` : '';
+      const script = `& ${quotePs(file)}${argPart}; exit $LASTEXITCODE`;
+      args = ['-NoLogo', '-NoProfile', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')];
     }
   }
+
   if (window.isDestroyed() || window !== mainWindow) return { error: '窗口已关闭。' };
-  if (sessions.has(id) || sessions.size >= 8) return { error: '最多可同时运行 8 个终端。' };
+  if (sessions.has(id) || sessions.size >= maxSessions) return { error: `最多可同时运行 ${maxSessions} 个终端。` };
 
   try {
-    const terminal = pty.spawn(executable, executable === powershell ? args : [], {
+    const terminal = pty.spawn(executable, args, {
       name: 'xterm-256color',
-      cwd: os.homedir(),
+      cwd: resolvedCwd,
       cols,
       rows,
       useConpty: true,
       env,
     });
     const output = terminal.onData((data) => {
-      if (sessions.get(id)?.process !== terminal || window.isDestroyed()) return;
+      const current = sessions.get(id);
+      if (current?.process !== terminal || window.isDestroyed()) return;
       const bytes = Buffer.byteLength(data, 'utf8');
-      sessions.get(id).sentOutput += bytes;
+      current.sentOutput += bytes;
       window.webContents.send('motion:data', id, data, bytes);
-      updateOutputFlow(sessions.get(id));
+      updateOutputFlow(current);
     });
     const exit = terminal.onExit(({ exitCode }) => {
-      if (sessions.get(id)?.process !== terminal) return;
-      const session = sessions.get(id);
+      const current = sessions.get(id);
+      if (current?.process !== terminal) return;
       sessions.delete(id);
-      releaseSession(session);
+      releaseSession(current);
       if (!window.isDestroyed()) window.webContents.send('motion:exit', id, exitCode);
     });
     sessions.set(id, {
       process: terminal, output, exit,
       sentOutput: 0, acknowledgedOutput: 0, paused: false,
     });
-    return { ok: true };
+    const gitBranch = await readGitBranch(resolvedCwd);
+    return { ok: true, cwd: resolvedCwd, gitBranch };
   } catch {
-    return { error: '无法启动 Windows 伪终端。请确认当前系统支持 ConPTY。' };
+    return { error: '无法启动 Windows 伪终端，请确认当前系统支持 ConPTY。' };
   }
 });
 
@@ -198,26 +389,31 @@ ipcMain.on('motion:close', (event, id) => {
   if (isLocal(event)) closeSession(id);
 });
 
-app.whenReady().then(() => {
+app.whenReady().then(async () => {
   app.setName('Terminal Motion');
   Menu.setApplicationMenu(null);
+  const state = await readWindowState();
   mainWindow = new BrowserWindow({
-    width: 1240,
-    height: 850,
-    minWidth: 720,
-    minHeight: 580,
-    backgroundColor: '#101416',
+    width: state.width,
+    height: state.height,
+    minWidth: 820,
+    minHeight: 620,
+    backgroundColor: '#0b0c0e',
     title: 'Terminal Motion',
     icon: path.join(__dirname, 'app.ico'),
     titleBarStyle: 'hidden',
-    titleBarOverlay: { color: '#101416', symbolColor: '#c4cece', height: 46 },
+    titleBarOverlay: { color: '#0b0c0e', symbolColor: '#8a8f98', height: 46 },
     webPreferences: { preload: path.join(__dirname, 'preload.cjs'), sandbox: true, contextIsolation: true },
   });
+  if (state.maximized) mainWindow.maximize();
   mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   mainWindow.webContents.on('will-navigate', (event) => event.preventDefault());
   mainWindow.webContents.on('render-process-gone', closeSessions);
   mainWindow.webContents.on('did-start-navigation', ({ isMainFrame, isSameDocument }) => {
     if (isMainFrame && !isSameDocument) closeSessions();
+  });
+  mainWindow.on('close', () => {
+    saveWindowState(mainWindow);
   });
   mainWindow.on('closed', () => {
     closeSessions();

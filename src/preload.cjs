@@ -1,7 +1,11 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('motion', {
-  availability: () => ipcRenderer.invoke('motion:availability'),
+  catalog: () => ipcRenderer.invoke('motion:catalog'),
+  shells: () => ipcRenderer.invoke('motion:shells'),
+  history: () => ipcRenderer.invoke('motion:history'),
+  gitBranches: (dirs) => ipcRenderer.invoke('motion:git-branches', dirs),
+  pickDirectory: (defaultPath) => ipcRenderer.invoke('motion:pick-directory', defaultPath),
   start: (details) => ipcRenderer.invoke('motion:start', details),
   input: (id, data) => ipcRenderer.send('motion:input', id, data),
   resize: (id, cols, rows) => ipcRenderer.send('motion:resize', id, cols, rows),
