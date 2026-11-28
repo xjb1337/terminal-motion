@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data:">
+  <title>Terminal Motion</title>
+  <link rel="stylesheet" href="../node_modules/@xterm/xterm/css/xterm.css">
+  <link rel="stylesheet" href="styles.css">
+  <script defer src="../node_modules/@xterm/xterm/lib/xterm.js"></script>
+  <script defer src="../node_modules/@xterm/addon-fit/lib/addon-fit.js"></script>
+  <script defer src="animations.js"></script>
+  <script defer src="renderer.js"></script>
+</head>
+<body>
+  <header class="titlebar">
+    <div class="brand"><span class="brand-icon" aria-hidden="true">›_</span><span>Terminal Motion</span></div>
+    <nav class="views" aria-label="工作区">
+      <button type="button" id="gallery-view" aria-pressed="true">动画库</button>
+      <button type="button" id="terminal-view" aria-pressed="false">终端</button>
+    </nav>
+  </header>
+
+  <div class="workspace">
+    <aside class="sidebar">
+      <h2>动画预设</h2>
+      <nav id="presets" aria-label="动画预设"></nav>
+      <div class="sidebar-bottom"><span class="offline-dot" aria-hidden="true"></span>本地预览</div>
+    </aside>
+
+    <main id="gallery" class="gallery">
+      <div class="gallery-content">
+        <div class="intro">
+          <div>
+            <h1 id="preset-title">Pi</h1>
+            <p id="preset-description" class="description"></p>
+          </div>
+          <div class="run-area">
+            <button type="button" id="run-cli" class="button secondary" aria-describedby="availability"><span aria-hidden="true">›_</span> <span id="run-label">运行 Pi</span></button>
+            <span id="availability" class="availability" role="status"></span>
+          </div>
+        </div>
+
+        <section class="preview" aria-labelledby="preview-title">
+          <header class="preview-bar">
+            <h2 id="preview-title"><span class="terminal-glyph" aria-hidden="true">›_</span> <span id="preview-filename">pi.motion</span></h2>
+            <span class="play-state"><span aria-hidden="true"></span><span id="play-state">播放中</span></span>
+          </header>
+          <div class="stage">
+            <div class="stage-grid" aria-hidden="true"></div>
+            <canvas id="motion-canvas" aria-hidden="true"></canvas>
+            <div class="stage-caption"><span id="effect-title"></span><span id="phase-title" class="phase-title"></span></div>
+          </div>
+          <div class="preview-footer">
+            <div class="preview-line"><span class="prompt" aria-hidden="true">❯</span><span id="phase-symbol" aria-hidden="true"></span><span id="phase-detail"></span></div>
+            <span id="timestamp" class="timestamp" aria-hidden="true"></span>
+          </div>
+          <div class="time-track" aria-hidden="true"><div id="time-fill"></div></div>
+        </section>
+
+        <section class="transport" aria-label="播放控制">
+          <div class="transport-buttons">
+            <button type="button" id="toggle-play" class="button primary"><span id="play-icon" aria-hidden="true"></span><span id="play-label">暂停</span></button>
+            <button type="button" id="replay" class="button secondary"><span class="replay-icon" aria-hidden="true">↻</span>重播</button>
+          </div>
+          <div class="speed-control"><span id="speed-label">速度</span><div id="speeds" class="segmented" role="group" aria-labelledby="speed-label"></div></div>
+        </section>
+        <section class="chapters" aria-labelledby="chapters-title">
+          <h2 id="chapters-title">跳到阶段</h2>
+          <div id="phases" class="phase-buttons"></div>
+        </section>
+      </div>
+    </main>
+
+    <main id="terminal" class="terminal-view" hidden>
+      <div class="terminal-header">
+        <div id="session-list" class="session-list" role="group" aria-label="终端会话"></div>
+        <button id="new-shell" class="button secondary" type="button"><span aria-hidden="true">+</span> PowerShell</button>
+      </div>
+      <div id="terminal-status" role="status" class="terminal-status" hidden></div>
+      <div id="terminals" class="terminals"></div>
+      <p id="terminal-empty" class="terminal-empty">打开 PowerShell 或从动画库启动 AI CLI。</p>
+    </main>
+  </div>
+</body>
+</html>

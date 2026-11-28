@@ -1,0 +1,23 @@
+{
+  "name": "terminal-motion",
+  "version": "0.1.1",
+  "private": true,
+  "description": "Windows AI CLI animation gallery and interactive terminal",
+  "main": "src/main.cjs",
+  "scripts": {
+    "start": "electron .",
+    "check": "node --check src/main.cjs && node --check src/preload.cjs && node --check src/renderer.js && node --check src/animations.js && node --check scripts/smoke.cjs && node --check scripts/package.cjs",
+    "package": "node scripts/package.cjs",
+    "test": "npm run check && node scripts/smoke.cjs"
+  },
+  "dependencies": {
+    "@xterm/addon-fit": "0.11.0",
+    "@xterm/xterm": "6.0.0",
+    "node-pty": "1.1.0"
+  },
+  "devDependencies": {
+    "@electron/packager": "20.3.1",
+    "electron": "45.5.0",
+    "playwright-core": "1.65.1"
+  }
+}
