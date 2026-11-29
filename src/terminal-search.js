@@ -11,21 +11,44 @@ function createTerminalSearch({ bar, input, countEl, prevBtn, nextBtn, closeBtn,
   function collectMatches(terminal, query) {
     const found = [];
     if (!terminal || !query) return found;
-    const needle = query.toLowerCase();
+    const pattern = new RegExp(RegExp.escape(query), 'giu');
     const buffer = terminal.buffer.active;
+    const cell = buffer.getNullCell();
+    // String offsets count UTF-16 units; xterm selections count screen cells.
+    // Collect one logical line so a soft wrap can be part of the same match.
+    let text = '';
+    const starts = [];
+    const ends = [];
     for (let row = 0; row < buffer.length; row++) {
       const line = buffer.getLine(row);
       if (!line) continue;
-      const text = line.translateToString(true);
-      if (!text) continue;
-      const lower = text.toLowerCase();
-      let offset = 0;
-      while (offset < lower.length) {
-        const hit = lower.indexOf(needle, offset);
-        if (hit === -1) break;
-        found.push({ row, col: hit, length: query.length });
-        offset = hit + Math.max(1, needle.length);
+      const next = buffer.getLine(row + 1);
+      const wraps = next?.isWrapped;
+      if (!wraps && !text && line.translateToString(true).search(pattern) < 0) continue;
+      for (let col = 0; col < terminal.cols; col++) {
+        line.getCell(col, cell);
+        const width = cell.getWidth();
+        if (!width) continue;
+        const chars = cell.getChars();
+        // A wide character that wraps can leave one unused cell at the edge.
+        if (!chars && wraps && col === terminal.cols - 1 && next.getCell(0)?.getWidth() === 2) continue;
+        const value = chars || ' ';
+        const start = row * terminal.cols + col;
+        text += value;
+        for (let i = 0; i < value.length; i++) {
+          starts.push(start);
+          ends.push(start + width);
+        }
       }
+      if (wraps) continue;
+      for (const match of text.trimEnd().matchAll(pattern)) {
+        const start = starts[match.index];
+        const end = ends[match.index + match[0].length - 1];
+        found.push({ row: Math.floor(start / terminal.cols), col: start % terminal.cols, length: end - start });
+      }
+      text = '';
+      starts.length = 0;
+      ends.length = 0;
     }
     return found;
   }

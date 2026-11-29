@@ -1,4 +1,5 @@
 const { open, readdir, readFile, stat } = require('node:fs/promises');
+const { createReadStream } = require('node:fs');
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
 const path = require('node:path');
@@ -104,29 +105,57 @@ async function readGitBranch(dirPath) {
   return '';
 }
 
+// The session_meta line can contain the full instructions. Finish that line,
+// then read at most another 256 KiB looking for a display title.
+async function* readCodexLines(file) {
+  let parts = [];
+  let remaining = Infinity;
+  try {
+    for await (const chunk of createReadStream(file)) {
+      let offset = 0;
+      while (offset < chunk.length && remaining > 0) {
+        const limit = Math.min(chunk.length, offset + remaining);
+        const bytes = chunk.subarray(offset, limit);
+        const newline = bytes.indexOf(10);
+        if (newline < 0) {
+          parts.push(bytes);
+          remaining -= bytes.length;
+          break;
+        }
+        parts.push(bytes.subarray(0, newline));
+        yield Buffer.concat(parts).toString('utf8');
+        parts = [];
+        remaining = Number.isFinite(remaining) ? remaining - newline - 1 : 256 * 1024;
+        offset += newline + 1;
+      }
+      if (!remaining) return;
+    }
+    if (parts.length) yield Buffer.concat(parts).toString('utf8');
+  } catch {
+    // History files can disappear during a refresh.
+  }
+}
+
 async function scanCodexHistory(homeDir) {
   const root = path.join(homeDir, '.codex', 'sessions');
   const files = await collectRecentJsonl(root, 4, 30);
   const items = [];
   for (const { file, mtimeMs } of files) {
-    const head = await readHead(file, 36 * 1024);
-    if (!head) continue;
     let id = '';
     let cwd = '';
     let title = '';
     let updatedAt = mtimeMs;
-    for (const line of head.split(/\r?\n/)) {
-      if (!line.trim()) continue;
+    for await (const line of readCodexLines(file)) {
       let obj;
       try { obj = JSON.parse(line); } catch { continue; }
-      if (obj.type === 'session_meta' && obj.payload) {
+      if (obj?.type === 'session_meta' && obj.payload) {
         id = obj.payload.id || obj.payload.session_id || id;
         cwd = obj.payload.cwd || cwd;
         const ts = Date.parse(obj.payload.timestamp || obj.timestamp || '');
         if (!Number.isNaN(ts)) updatedAt = Math.max(updatedAt, ts);
-      } else if (!title && obj.type === 'event_msg' && obj.payload?.type === 'user_message') {
+      } else if (!title && obj?.type === 'event_msg' && obj.payload?.type === 'user_message') {
         title = cleanSnippet(obj.payload.message || obj.payload.text || '');
-      } else if (!title && obj.type === 'response_item' && obj.payload?.role === 'user') {
+      } else if (!title && obj?.type === 'response_item' && obj.payload?.role === 'user') {
         title = extractTextFromContent(obj.payload.content);
       }
       if (id && cwd && title) break;

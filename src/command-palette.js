@@ -33,7 +33,7 @@ function createCommandPalette({ dialog, input, list, closeBtn, getItems, onAfter
 
   function render() {
     const query = input.value.trim();
-    const raw = getItems();
+    const raw = getItems(query);
     const scored = raw
       .map((item) => ({ item, score: scoreItem(item, query) }))
       .filter((entry) => entry.score > 0);

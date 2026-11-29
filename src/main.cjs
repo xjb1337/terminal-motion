@@ -291,8 +291,11 @@ ipcMain.handle('motion:start', async (event, { id, target, shellId, cliId, mode,
     return { error: '未知的终端应用。' };
   }
   const window = mainWindow;
+  const resolvedCwd = cwd || os.homedir();
+  if (!(await isDirectory(resolvedCwd))) {
+    return { error: `项目目录不可用：${resolvedCwd}`, code: 'INVALID_CWD' };
+  }
   const env = await terminalEnvironment();
-  const resolvedCwd = (await isDirectory(cwd)) ? cwd : os.homedir();
 
   let executable = powershell;
   let args = ['-NoLogo', '-NoProfile'];

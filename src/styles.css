@@ -580,7 +580,8 @@ button:disabled { cursor: default; opacity: 0.42; }
   color: var(--ink-muted);
   font-size: 12px;
 }
-.terminal-status-actions { display: flex; align-items: center; gap: 6px; }
+#terminal-status-text { min-width: 0; overflow-wrap: anywhere; }
+.terminal-status-actions { display: flex; flex-shrink: 0; align-items: center; gap: 6px; }
 
 /* Strict overflow: hidden prevents xterm canvas from overlapping the bottom status bar */
 .terminal-stage { position: relative; flex: 1; min-height: 0; overflow: hidden; display: flex; flex-direction: column; background: var(--term-bg); }

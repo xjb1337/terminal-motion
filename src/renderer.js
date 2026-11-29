@@ -345,7 +345,7 @@ function renderProjectTree() {
   for (const project of projects) {
     const branch = getGitBranch(project.path);
     const projectSessions = Array.from(sessions.values()).filter((s) => normalizeKey(s.cwd) === project.key);
-    const projectHistory = historyConversations.filter((c) => normalizeKey(c.cwd) === project.key).slice(0, 6);
+    const projectHistory = historyConversations.filter((c) => normalizeKey(c.cwd) === project.key);
 
     const projectName = shortDirName(project.path);
     const projectMatches = !query
@@ -356,9 +356,10 @@ function renderProjectTree() {
     const visibleSessions = projectMatches
       ? projectSessions
       : projectSessions.filter((s) => s.title.toLowerCase().includes(query));
-    const visibleHistory = projectMatches
+    const matchingHistory = projectMatches
       ? projectHistory
       : projectHistory.filter((c) => c.title.toLowerCase().includes(query) || c.cliId.toLowerCase().includes(query));
+    const visibleHistory = query ? matchingHistory : matchingHistory.slice(0, 6);
 
     if (query && !projectMatches && !visibleSessions.length && !visibleHistory.length) continue;
 
@@ -858,6 +859,7 @@ function setStatus(message = '', { canRestart = false, showLaunchpadBtn = false 
   $('terminal-status-text').textContent = message;
   $('terminal-status').hidden = !message;
   $('restart-session').hidden = !canRestart;
+  $('choose-session-directory').hidden = !(active?.ended && active.invalidDirectory);
   $('goto-launchpad-status').hidden = !showLaunchpadBtn;
 }
 
@@ -942,6 +944,7 @@ function beginRenameTab(session) {
 }
 
 async function startSessionProcess(session) {
+  session.invalidDirectory = false;
   session.ended = false;
   session.terminal.options.disableStdin = false;
   session.dot.dataset.ended = 'false';
@@ -979,6 +982,7 @@ async function startSessionProcess(session) {
   }
   if (!session.ended) session.status = result.error || '';
   if (result.error) {
+    session.invalidDirectory = result.code === 'INVALID_CWD';
     session.ended = true;
     session.terminal.options.disableStdin = true;
     session.dot.dataset.ended = 'true';
@@ -1258,7 +1262,7 @@ const commandPalette = createCommandPalette({
       });
     }
 
-    for (const conv of historyConversations.slice(0, 15)) {
+    for (const conv of query ? historyConversations : historyConversations.slice(0, 15)) {
       const cli = getCliById(conv.cliId);
       items.push({
         group: '恢复历史对话',
@@ -1380,18 +1384,21 @@ async function refreshCatalog() {
 }
 
 async function refreshWorkspaceData() {
-  try {
-    const [shellInfo, historyInfo] = await Promise.all([
-      window.motion.shells(),
-      window.motion.history(),
-    ]);
+  const refreshButton = $('refresh-workspace');
+  if (refreshButton.disabled) return;
+  refreshButton.disabled = true;
+  const shells = window.motion.shells().then((shellInfo) => {
     homeDir = shellInfo.homeDir || '';
     availableShells = Array.isArray(shellInfo.shells) ? shellInfo.shells : [];
+    renderNewConvPopover();
+    renderEmptyStateActions();
+  });
+  const history = window.motion.history().then((historyInfo) => {
     historyConversations = Array.isArray(historyInfo.conversations) ? historyInfo.conversations : [];
     discoveredProjects = Array.isArray(historyInfo.discoveredProjects) ? historyInfo.discoveredProjects : [];
-  } catch {
-    // Keep existing state
-  }
+  });
+  await Promise.allSettled([shells, history]);
+  refreshButton.disabled = false;
 
   if (!activeProject) {
     activeProject = discoveredProjects[0]?.path || savedProjects[0]?.path || homeDir;
@@ -1490,6 +1497,15 @@ $('launchpad-pick-project').addEventListener('click', pickAndAddProject);
 $('refresh-workspace').addEventListener('click', refreshWorkspaceData);
 $('refresh-catalog').addEventListener('click', refreshCatalog);
 $('restart-session').addEventListener('click', restartActiveSession);
+$('choose-session-directory').addEventListener('click', async () => {
+  const session = active;
+  if (!session?.ended || !session.invalidDirectory) return;
+  const result = await window.motion.pickDirectory(session.cwd);
+  if (!result?.path || result.canceled || active !== session || !session.ended || session.disposed) return;
+  session.cwd = result.path;
+  setActiveProject(result.path);
+  await restartActiveSession();
+});
 $('goto-launchpad-status').addEventListener('click', () => setView('launchpad'));
 
 $('sidebar-filter').addEventListener('input', (event) => {

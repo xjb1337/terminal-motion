@@ -1,7 +1,101 @@
 const assert = require('node:assert/strict');
 const path = require('node:path');
-const { mkdir, mkdtemp, rm } = require('node:fs/promises');
+const { mkdir, mkdtemp, rm, writeFile } = require('node:fs/promises');
 const { _electron: electron } = require('playwright-core');
+const { scanAllHistory } = require('../src/history-scanner.cjs');
+
+async function checkHistorySearch(window, profile) {
+  const dir = path.join(profile, '.codex', 'sessions');
+  await mkdir(dir, { recursive: true });
+  for (let i = 0; i < 16; i++) {
+    const meta = { id: String(i), cwd: profile, instructions: i === 0 ? '长'.repeat(40000) : '' };
+    const lines = [
+      JSON.stringify({ type: 'session_meta', payload: meta }),
+      JSON.stringify({ type: 'event_msg', payload: { type: 'user_message', message: `fixture-${i}` } }),
+    ];
+    await writeFile(path.join(dir, `${i}.jsonl`), lines.join('\r\n'));
+  }
+  const { conversations } = await scanAllHistory({ homeDir: profile });
+  assert.equal(conversations.length, 16);
+  assert.equal(conversations.find(item => item.id === '0')?.title, 'fixture-0');
+  const oldest = conversations.at(-1).title;
+  await window.evaluate(({ conversations, profile }) => {
+    historyConversations = conversations;
+    setActiveProject(profile);
+    setView('terminal');
+  }, { conversations, profile });
+  await window.locator('#sidebar-filter').fill(oldest);
+  await window.locator('#project-tree').getByText(oldest, { exact: true }).waitFor();
+  await window.keyboard.press('Control+k');
+  await window.locator('#palette-input').fill(oldest);
+  await window.locator('#palette-list').getByText(oldest, { exact: true }).waitFor();
+  await window.keyboard.press('Escape');
+  await window.locator('#sidebar-filter').fill('');
+}
+
+async function checkDirectoryRecovery(app, window, profile) {
+  const missing = path.join(profile, 'missing-project');
+  await window.evaluate(cwd => openSession('shell', '目录恢复', { shellId: 'powershell', cwd }), missing);
+  assert.match(await window.locator('#terminal-status-text').innerText(), /项目目录不可用/);
+  assert.ok((await window.locator('#terminal-status-text').innerText()).includes(missing));
+  const choose = window.getByRole('button', { name: '重新选择目录' });
+  await app.evaluate(({ dialog }) => {
+    dialog.showOpenDialog = async () => ({ canceled: true, filePaths: [] });
+  });
+  await choose.click();
+  await choose.waitFor();
+  await app.evaluate(({ dialog }, cwd) => {
+    dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [cwd] });
+  }, profile);
+  await choose.click();
+  await window.locator('#terminal-status').waitFor({ state: 'hidden' });
+  await window.waitForFunction(cwd => active?.cwd === cwd && !active.ended, profile);
+  await window.keyboard.insertText("Write-Output ('CWD_' + (Split-Path -Leaf $PWD))");
+  await window.keyboard.press('Enter');
+  await window.locator('.terminal-pane:visible .xterm-rows').getByText('CWD_' + path.basename(profile), { exact: true }).waitFor();
+}
+
+async function checkTerminalSelection(window) {
+  await window.evaluate(async () => {
+    const term = active.terminal;
+    const prefix = 'x'.repeat(term.cols - 2);
+    await new Promise(done => term.write('\r\n中文 ERROR\r\n' + prefix + 'ABCDEF\r\n独立\r\n两行', done));
+    terminalSearch.open();
+  });
+  const input = window.locator('#search-input');
+  for (const query of ['ERROR', '中文', 'ABCDEF']) {
+    await input.fill(query);
+    assert.equal(await window.locator('#search-count').textContent(), '1/1');
+    assert.equal(await window.evaluate(() => active.terminal.getSelection()), query);
+  }
+  await input.fill('独立两行');
+  assert.equal(await window.locator('#search-count').textContent(), '0/0');
+  await window.keyboard.press('Escape');
+}
+
+async function checkShellsBeforeHistory(app, window) {
+  await app.evaluate(({ app, ipcMain }) => {
+    const delayedHistory = new Promise(resolve => app.once('smoke-release-history', () => {
+      resolve({ conversations: [], discoveredProjects: [] });
+    }));
+    ipcMain.removeHandler('motion:history');
+    ipcMain.handle('motion:history', () => delayedHistory);
+  });
+  await window.evaluate(() => {
+    availableShells = [];
+    renderNewConvPopover();
+    document.getElementById('refresh-workspace').click();
+  });
+  try {
+    await window.waitForFunction(() => availableShells.some(shell =>
+      shell.id === 'cmd' && document.getElementById('new-conv-list').textContent.includes(shell.label)
+    ));
+    assert.ok(await window.locator('#refresh-workspace').isDisabled());
+  } finally {
+    await app.evaluate(({ app }) => app.emit('smoke-release-history'));
+  }
+  await window.waitForFunction(() => !document.getElementById('refresh-workspace').disabled);
+}
 
 async function smoke() {
   const root = path.resolve(__dirname, '..');
@@ -167,8 +261,12 @@ async function smoke() {
       console.log('Pi CLI started from Launchpad in the embedded terminal.');
     }
 
+    await checkHistorySearch(window, profile);
+    await checkDirectoryRecovery(app, window, profile);
+    await checkTerminalSelection(window);
+    await checkShellsBeforeHistory(app, window);
     assert.deepEqual(errors, []);
-    console.log('Verified CLI Launchpad, project/history tree, themes, popovers, command palette, ConPTY flow, search, rename, and restart.');
+    console.log('Verified Launchpad, ConPTY, directory recovery, history lookup, wide/wrapped search, independent shell loading, and existing workspace controls.');
   } finally {
     if (app) await app.close();
     await rm(profile, { recursive: true, force: true, maxRetries: 8, retryDelay: 150 });
