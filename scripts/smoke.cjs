@@ -29,8 +29,22 @@ async function checkHistorySearch(window, profile) {
   await window.keyboard.press('Control+k');
   await window.locator('#palette-input').fill(oldest);
   await window.locator('#palette-list').getByText(oldest, { exact: true }).waitFor();
+  await window.locator('#palette-input').dispatchEvent('keydown', { key: 'Enter', isComposing: true });
+  assert.ok(await window.locator('#command-palette').isVisible());
   await window.keyboard.press('Escape');
-  await window.locator('#sidebar-filter').fill('');
+  const filter = window.locator('#sidebar-filter');
+  await filter.fill('__no_project_or_conversation__');
+  await window.getByRole('button', { name: '清除筛选' }).click();
+  assert.equal(await filter.inputValue(), '');
+  assert.ok(await filter.evaluate(input => input === document.activeElement));
+
+  const quickStart = window.getByRole('button', { name: `在 ${path.basename(profile)} 中新建对话`, exact: true });
+  await quickStart.focus();
+  await quickStart.press('Enter');
+  await window.locator('#new-conv-popover').waitFor({ state: 'visible' });
+  assert.equal(await window.locator('#new-conv-path').textContent(), profile);
+  assert.equal(await window.locator('.session-tab').count(), 0);
+  await window.keyboard.press('Escape');
 }
 
 async function checkDirectoryRecovery(app, window, profile) {

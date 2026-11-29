@@ -8,6 +8,7 @@ const minFontSize = 11;
 const maxFontSize = 22;
 
 let catalog = [];
+let catalogState = 'loading';
 let availableShells = [];
 let homeDir = '';
 let historyConversations = [];
@@ -240,6 +241,7 @@ function removeProject(dirPath) {
   hiddenProjects.add(key);
   saveProjectsState();
   if (normalizeKey(activeProject) === key) {
+    activeProject = '';
     const next = getAllProjects()[0];
     activeProject = next?.path || homeDir;
     localStorage.setItem('motion-active-project', activeProject);
@@ -280,6 +282,10 @@ function syncProjectHeaders() {
   renderBranchContent($('active-project-branch'), branch);
 
   $('empty-project-name').textContent = shortDirName(activeProject || homeDir);
+  $('empty-project-path').textContent = activeProject || homeDir;
+  $('empty-project-path').title = activeProject || homeDir;
+  $('new-conv-path').textContent = activeProject || homeDir || '~';
+  $('new-conv-path').title = activeProject || homeDir || '~';
   const emptyBranch = getGitBranch(activeProject || homeDir);
   renderBranchContent($('empty-project-branch'), emptyBranch);
 
@@ -321,6 +327,7 @@ function toggleSidebar() {
 }
 
 function setView(viewName) {
+  initialViewResolved = true;
   const isTerminal = viewName === 'terminal';
   $('terminal-view').setAttribute('aria-pressed', String(isTerminal));
   $('launchpad-view').setAttribute('aria-pressed', String(!isTerminal));
@@ -403,12 +410,16 @@ function renderProjectTree() {
       event.preventDefault();
       event.stopPropagation();
       setActiveProject(project.path, { expand: true });
-      const firstCli = catalog.find((c) => c.installed);
-      if (firstCli) openSession(firstCli.id, firstCli.name, { cwd: project.path });
-      else openDefaultShell(project.path);
+      setView('terminal');
+      if (sessions.size >= maxSessions) {
+        setStatus(`最多可同时打开 ${maxSessions} 个终端。`);
+        return;
+      }
+      $('new-conv-btn').focus();
+      $('new-conv-popover').showPopover({ source: $('new-conv-btn') });
     });
     quickNew.className = 'icon-btn mini';
-    quickNew.title = `在 ${projectName} 中快速启动`;
+    quickNew.title = `在 ${projectName} 中选择 CLI 或 Shell`;
     quickNew.setAttribute('aria-label', `在 ${projectName} 中新建对话`);
     quickNew.append(createSvgIcon(ICONS.plus, 12));
 
@@ -441,19 +452,18 @@ function renderProjectTree() {
     row.append(actions);
     group.append(row);
 
-    group.addEventListener('toggle', () => {
-      if (sidebarFilter.trim()) return;
-      if (group.open) {
-        expandedProjects.add(project.key);
-        if (normalizeKey(activeProject) !== project.key) {
-          activeProject = project.path;
-          localStorage.setItem('motion-active-project', project.path);
-          syncActiveProjectInTree();
-          syncProjectHeaders();
-          renderEmptyStateActions();
-        }
-      } else {
-        expandedProjects.delete(project.key);
+    row.addEventListener('click', () => {
+      // Native summary activation toggles open after the click handler.
+      if (!sidebarFilter.trim()) {
+        if (group.open) expandedProjects.delete(project.key);
+        else expandedProjects.add(project.key);
+      }
+      if (normalizeKey(activeProject) !== project.key) {
+        activeProject = project.path;
+        localStorage.setItem('motion-active-project', project.path);
+        syncActiveProjectInTree();
+        syncProjectHeaders();
+        renderEmptyStateActions();
       }
     });
 
@@ -482,7 +492,7 @@ function renderProjectTree() {
         const cli = getCliById(conv.cliId);
         const convBtn = button('', () => resumeHistoryConversation(conv, project.path));
         convBtn.className = 'conv-row';
-        convBtn.title = `${cli?.name || conv.cliId} · 点击恢复对话`;
+        convBtn.title = `${conv.title} · ${cli?.name || conv.cliId}`;
         const glyph = textSpan('conv-glyph', cli?.mark || '›_');
         if (cli?.color) glyph.style.setProperty('--item-color', cli.color);
         convBtn.append(
@@ -522,6 +532,21 @@ function renderProjectTree() {
       container.append(convBtn);
     }
   }
+  if (query && !container.childElementCount) {
+    const empty = document.createElement('div');
+    empty.className = 'tree-no-results';
+    const message = textSpan('', '没有匹配的项目或对话');
+    message.setAttribute('role', 'status');
+    const reset = button('清除筛选', () => {
+      const filter = $('sidebar-filter');
+      filter.value = '';
+      filter.dispatchEvent(new Event('input'));
+      filter.focus();
+    });
+    reset.className = 'button secondary mini';
+    empty.append(message, reset);
+    container.append(empty);
+  }
 }
 
 function resumeHistoryConversation(conv, cwd) {
@@ -549,7 +574,9 @@ function updateLaunchpadFilterButtons() {
 
 function renderLaunchpad() {
   const installedCount = catalog.filter((item) => item.installed).length;
-  $('launchpad-summary').textContent = catalog.length ? `${installedCount} / ${catalog.length} 已安装` : '检测中…';
+  const summary = catalogState === 'loading' ? '正在检测本机 CLI…'
+    : catalogState === 'error' ? '检测失败，请重新检测' : `${installedCount} / ${catalog.length} 已安装`;
+  $('launchpad-summary').textContent = summary;
   $('cli-count').textContent = catalog.length ? `${installedCount}/${catalog.length}` : '';
   $('cli-count').hidden = catalog.length === 0;
 
@@ -564,7 +591,7 @@ function renderLaunchpad() {
   if (!filtered.length) {
     const empty = document.createElement('div');
     empty.className = 'palette-empty';
-    empty.textContent = launchpadFilter === 'missing' ? '内置 AI CLI 已全部安装。' : '暂无符合条件的 CLI。';
+    empty.textContent = !catalog.length ? summary : launchpadFilter === 'missing' ? '内置 AI CLI 已全部安装。' : '暂无符合条件的 CLI。';
     grid.append(empty);
     return;
   }
@@ -594,6 +621,7 @@ function renderLaunchpad() {
 
     const badge = document.createElement('span');
     badge.className = 'cli-badge';
+    if (item.installed && item.version) badge.title = item.version;
     badge.dataset.installed = String(item.installed);
     badge.append(
       textSpan('cli-badge-dot', ''),
@@ -625,10 +653,14 @@ function renderLaunchpad() {
       const installBtn = button('一键安装', () => openManagedTask(item, 'install'));
       installBtn.className = 'button accent-soft compact';
       const copyBtn = button('复制命令', async () => {
-        await navigator.clipboard.writeText(item.installCommand).catch(() => {});
-        const prev = copyBtn.textContent;
-        copyBtn.textContent = '已复制';
-        setTimeout(() => { copyBtn.textContent = prev; }, 1400);
+        copyBtn.disabled = true;
+        try {
+          await navigator.clipboard.writeText(item.installCommand);
+          copyBtn.textContent = '已复制';
+        } catch {
+          copyBtn.textContent = '复制失败';
+        }
+        setTimeout(() => { copyBtn.textContent = '复制命令'; copyBtn.disabled = false; }, 1400);
       });
       copyBtn.className = 'button ghost compact';
       actions.append(installBtn, copyBtn);
@@ -714,10 +746,10 @@ function renderEmptyStateActions() {
   if (installedClis.length) {
     for (const item of installedClis) {
       const btn = button('', () => openSession(item.id, item.name, { cwd: activeProject || homeDir }));
-      btn.className = 'button secondary compact';
-      const glyph = textSpan('', item.mark);
-      glyph.style.color = item.color;
-      glyph.style.fontFamily = 'var(--mono)';
+      btn.className = 'cli-shortcut';
+      const glyph = textSpan('conv-glyph', item.mark);
+      glyph.style.setProperty('--item-color', item.color);
+      glyph.setAttribute('aria-hidden', 'true');
       btn.append(glyph, textSpan('', item.name));
       cliContainer.append(btn);
     }
@@ -731,7 +763,7 @@ function renderEmptyStateActions() {
     ? availableShells
     : [{ id: 'powershell', label: 'PowerShell', shortLabel: 'PS' }];
   for (const shell of shells) {
-    const btn = button(`+ ${shell.label}`, () => openSession('shell', shell.label, { shellId: shell.id, cwd: activeProject || homeDir }));
+    const btn = button(shell.label, () => openSession('shell', shell.label, { shellId: shell.id, cwd: activeProject || homeDir }));
     btn.className = 'button ghost mini';
     shellContainer.append(btn);
   }
@@ -882,6 +914,7 @@ function selectSession(session) {
   syncProjectHeaders();
   renderProjectTree();
   if (session) {
+    session.wrapper.scrollIntoView({ block: 'nearest', inline: 'nearest' });
     session.fit.fit();
     session.terminal.focus();
     terminalSearch.refresh();
@@ -918,6 +951,7 @@ function beginRenameTab(session) {
     const nextTitle = input.value.trim();
     if (commit && nextTitle) {
       session.title = nextTitle;
+      session.tab.title = `${nextTitle} · ${session.cwd}`;
       session.titleEl.textContent = nextTitle;
       session.closeBtn.setAttribute('aria-label', `关闭 ${nextTitle} 会话`);
       renderProjectTree();
@@ -928,6 +962,7 @@ function beginRenameTab(session) {
   };
 
   input.addEventListener('keydown', (event) => {
+    if (event.isComposing || event.keyCode === 229) return;
     if (event.key === 'Enter') {
       event.preventDefault();
       finish(true);
@@ -1209,10 +1244,7 @@ const commandPalette = createCommandPalette({
   input: $('palette-input'),
   list: $('palette-list'),
   closeBtn: $('palette-close'),
-  onAfterClose: () => {
-    if (!$('terminal').hidden) active?.terminal.focus();
-  },
-  getItems: () => {
+  getItems: (query) => {
     const items = [];
     for (const cli of catalog) {
       if (cli.installed) {
@@ -1366,10 +1398,18 @@ const commandPalette = createCommandPalette({
 
 /* Data Loading */
 async function refreshCatalog() {
+  const refresh = $('refresh-catalog');
+  if (refresh.disabled) return;
+  refresh.disabled = true;
+  catalogState = 'loading';
+  $('launchpad-summary').textContent = '正在检测本机 CLI…';
   try {
     catalog = await window.motion.catalog();
+    catalogState = 'ready';
   } catch {
-    catalog = [];
+    catalogState = 'error';
+  } finally {
+    refresh.disabled = false;
   }
   renderLaunchpad();
   renderNewConvPopover();
@@ -1417,6 +1457,7 @@ async function refreshWorkspaceData() {
 
 /* Global Keyboard Shortcuts */
 document.addEventListener('keydown', (event) => {
+  if (event.isComposing || event.keyCode === 229) return;
   const key = event.key.toLowerCase();
   if (event.ctrlKey && !event.altKey) {
     if (key === 'k') {
@@ -1431,6 +1472,7 @@ document.addEventListener('keydown', (event) => {
       return;
     }
     if (commandPalette.isOpen()) return;
+    if (event.target.matches?.('input, textarea:not(.xterm-helper-textarea), [contenteditable="true"]')) return;
 
     if (!$('terminal').hidden) {
       if (key === 'f') {
@@ -1493,6 +1535,7 @@ $('launchpad-view').addEventListener('click', () => {
   refreshCatalog();
 });
 $('add-project').addEventListener('click', pickAndAddProject);
+$('empty-pick-project').addEventListener('click', pickAndAddProject);
 $('launchpad-pick-project').addEventListener('click', pickAndAddProject);
 $('refresh-workspace').addEventListener('click', refreshWorkspaceData);
 $('refresh-catalog').addEventListener('click', refreshCatalog);

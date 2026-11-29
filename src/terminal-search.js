@@ -120,6 +120,7 @@ function createTerminalSearch({ bar, input, countEl, prevBtn, nextBtn, closeBtn,
 
   input.addEventListener('input', () => runSearch(1, true));
   input.addEventListener('keydown', (event) => {
+    if (event.isComposing || event.keyCode === 229) return;
     if (event.key === 'Enter') {
       event.preventDefault();
       step(event.shiftKey ? -1 : 1);

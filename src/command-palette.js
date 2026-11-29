@@ -1,4 +1,4 @@
-function createCommandPalette({ dialog, input, list, closeBtn, getItems, onAfterClose }) {
+function createCommandPalette({ dialog, input, list, closeBtn, getItems }) {
   let visibleItems = [];
   let selectedIndex = 0;
 
@@ -42,6 +42,7 @@ function createCommandPalette({ dialog, input, list, closeBtn, getItems, onAfter
     selectedIndex = visibleItems.length ? Math.min(selectedIndex, visibleItems.length - 1) : -1;
 
     list.replaceChildren();
+    input.removeAttribute('aria-activedescendant');
     if (!visibleItems.length) {
       const empty = document.createElement('div');
       empty.className = 'palette-empty';
@@ -63,6 +64,8 @@ function createCommandPalette({ dialog, input, list, closeBtn, getItems, onAfter
       row.type = 'button';
       row.className = 'palette-item';
       row.role = 'option';
+      row.id = `palette-option-${idx}`;
+      row.tabIndex = -1;
       row.setAttribute('aria-selected', String(idx === selectedIndex));
 
       const main = document.createElement('span');
@@ -93,7 +96,7 @@ function createCommandPalette({ dialog, input, list, closeBtn, getItems, onAfter
 
       row.addEventListener('mouseenter', () => {
         selectedIndex = idx;
-        syncSelection();
+        syncSelection(false);
       });
       row.addEventListener('click', () => execute(idx));
       list.append(row);
@@ -101,12 +104,15 @@ function createCommandPalette({ dialog, input, list, closeBtn, getItems, onAfter
     syncSelection();
   }
 
-  function syncSelection() {
+  function syncSelection(scroll = true) {
     const rows = list.querySelectorAll('.palette-item');
     rows.forEach((row, idx) => {
       const active = idx === selectedIndex;
       row.setAttribute('aria-selected', String(active));
-      if (active) row.scrollIntoView({ block: 'nearest' });
+      if (active) {
+        input.setAttribute('aria-activedescendant', row.id);
+        if (scroll) row.scrollIntoView({ block: 'nearest' });
+      }
     });
   }
 
@@ -122,6 +128,7 @@ function createCommandPalette({ dialog, input, list, closeBtn, getItems, onAfter
     input.value = '';
     selectedIndex = 0;
     dialog.showModal();
+    input.setAttribute('aria-expanded', 'true');
     render();
     input.focus();
   }
@@ -136,6 +143,7 @@ function createCommandPalette({ dialog, input, list, closeBtn, getItems, onAfter
   });
 
   input.addEventListener('keydown', (event) => {
+    if (event.isComposing || event.keyCode === 229) return;
     if (event.key === 'ArrowDown') {
       event.preventDefault();
       if (visibleItems.length) {
@@ -156,7 +164,8 @@ function createCommandPalette({ dialog, input, list, closeBtn, getItems, onAfter
 
   closeBtn.addEventListener('click', close);
   dialog.addEventListener('close', () => {
-    if (onAfterClose) onAfterClose();
+    input.setAttribute('aria-expanded', 'false');
+    input.removeAttribute('aria-activedescendant');
   });
 
   return {

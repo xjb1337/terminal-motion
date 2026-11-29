@@ -156,10 +156,14 @@
                   <path d="M2.2 4.3a1.3 1.3 0 0 1 1.3-1.3h2.6l1.3 1.4h5.1a1.3 1.3 0 0 1 1.3 1.3v6a1.3 1.3 0 0 1-1.3 1.3h-9a1.3 1.3 0 0 1-1.3-1.3z"/>
                 </svg>
               </span>
-              <span id="empty-project-name" class="empty-project-name">~</span>
+              <h1 id="empty-project-name" class="empty-project-name">~</h1>
               <span id="empty-project-branch" class="branch-badge" hidden></span>
+              <button type="button" id="empty-pick-project" class="button ghost mini">选择目录</button>
             </div>
+            <div id="empty-project-path" class="empty-project-path"></div>
+            <h2 class="action-label">启动 AI 对话</h2>
             <div id="empty-cli-actions" class="empty-actions"></div>
+            <h2 class="action-label">打开 Shell</h2>
             <div id="empty-shell-actions" class="empty-shell-row"></div>
           </div>
         </div>
@@ -184,7 +188,7 @@
         <header class="launchpad-header">
           <div class="launchpad-title-row">
             <h1>CLI 启动台</h1>
-            <span id="launchpad-summary" class="summary-pill">检测中…</span>
+            <span id="launchpad-summary" class="summary-pill" role="status">检测中…</span>
           </div>
           <div class="launchpad-controls">
             <button type="button" id="launchpad-pick-project" class="button secondary compact" title="选择启动时的目标项目目录">
@@ -210,6 +214,7 @@
 
   <!-- Anchored Popover: New Conversation / Terminal -->
   <div id="new-conv-popover" popover="auto" class="anchored-popover conv-popover">
+    <div class="new-conv-context"><span>启动目录</span><strong id="new-conv-path"></strong></div>
     <div id="new-conv-list" class="popover-body"></div>
   </div>
 
@@ -241,7 +246,7 @@
           <circle cx="7" cy="7" r="4.5"/>
           <line x1="10.4" y1="10.4" x2="13.8" y2="13.8"/>
         </svg>
-        <input type="text" id="palette-input" class="palette-input" placeholder="搜索项目、历史对话、AI CLI、Shell 或主题…" autocomplete="off" spellcheck="false" aria-label="搜索命令">
+        <input type="text" id="palette-input" class="palette-input" role="combobox" aria-controls="palette-list" aria-autocomplete="list" aria-expanded="false" placeholder="搜索项目、历史对话、AI CLI、Shell 或主题…" autocomplete="off" spellcheck="false" aria-label="搜索命令">
         <button type="button" id="palette-close" class="icon-btn compact" aria-label="关闭命令面板">
           <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true">
             <path d="M4.5 4.5l7 7M11.5 4.5l-7 7"/>
