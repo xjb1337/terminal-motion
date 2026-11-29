@@ -1,0 +1,144 @@
+(() => {
+  if (window.motion || !window.__TAURI__?.core?.invoke) return;
+
+  const { invoke } = window.__TAURI__.core;
+  const { listen } = window.__TAURI__.event;
+  const currentWindow = window.__TAURI__.window?.getCurrentWindow?.();
+
+  document.documentElement.dataset.runtime = 'tauri';
+
+  const dataCallbacks = [];
+  const exitCallbacks = [];
+  const focusSessionCallbacks = [];
+  const unlistenFns = [];
+
+  function subscribe(list, callback) {
+    if (typeof callback !== 'function') return () => {};
+    list.push(callback);
+    return () => {
+      const idx = list.indexOf(callback);
+      if (idx >= 0) list.splice(idx, 1);
+    };
+  }
+
+  const listenersReady = Promise.all([
+    listen('motion:data', (event) => {
+      const payload = event.payload;
+      if (!payload) return;
+      for (const cb of [...dataCallbacks]) cb(payload.id, payload.data, payload.bytes);
+    }).then((unlisten) => {
+      unlistenFns.push(unlisten);
+    }).catch(() => {}),
+    listen('motion:exit', (event) => {
+      const payload = event.payload;
+      if (!payload) return;
+      for (const cb of [...exitCallbacks]) cb(payload.id, payload.code);
+    }).then((unlisten) => {
+      unlistenFns.push(unlisten);
+    }).catch(() => {}),
+    listen('motion:focus-session', (event) => {
+      const payload = event.payload;
+      if (!payload || payload.sessionId == null) return;
+      for (const cb of [...focusSessionCallbacks]) cb({ sessionId: payload.sessionId });
+    }).then((unlisten) => {
+      unlistenFns.push(unlisten);
+    }).catch(() => {}),
+  ]);
+
+  window.addEventListener('pagehide', () => {
+    while (unlistenFns.length) {
+      const fn = unlistenFns.pop();
+      try { fn(); } catch {}
+    }
+  });
+
+  window.motion = Object.freeze({
+    workspace: (action, args) => invoke('motion_workspace', { action, args: args ?? {} }),
+    catalog: () => invoke('motion_catalog'),
+    shells: () => invoke('motion_shells'),
+    history: () => invoke('motion_history'),
+    gitBranches: (dirs) => invoke('motion_git_branches', { dirs: Array.isArray(dirs) ? dirs : [] }),
+    pickDirectory: (defaultPath) => invoke('motion_pick_directory', { defaultPath: defaultPath ?? '' }),
+    start: async (details) => {
+      await listenersReady;
+      return invoke('motion_start', { details });
+    },
+    input: (id, data) => {
+      invoke('motion_input', { id, data }).catch(() => {});
+    },
+    pasteClipboard: (id) => invoke('motion_paste_clipboard', { id }),
+    resize: (id, cols, rows) => {
+      invoke('motion_resize', { id, cols, rows }).catch(() => {});
+    },
+    close: (id) => {
+      invoke('motion_close', { id }).catch(() => {});
+    },
+    acknowledgeOutput: (id, bytes) => {
+      invoke('motion_acknowledge_output', { id, bytes }).catch(() => {});
+    },
+    notify: (payload) => invoke('motion_notify', { payload: payload ?? {} }).catch(() => ({ ok: false })),
+    setTheme: (payload) => invoke('motion_set_theme', { payload: payload ?? {} }).catch(() => ({ ok: false })),
+    onData: (callback) => subscribe(dataCallbacks, callback),
+    onExit: (callback) => subscribe(exitCallbacks, callback),
+    onFocusSession: (callback) => subscribe(focusSessionCallbacks, callback),
+  });
+
+  function setupWindowControls() {
+    const controls = document.getElementById('window-controls');
+    if (!controls || !currentWindow) return;
+    controls.hidden = false;
+
+    const minBtn = document.getElementById('win-minimize');
+    const maxBtn = document.getElementById('win-maximize');
+    const closeBtn = document.getElementById('win-close');
+    const maxIcon = document.getElementById('win-maximize-icon');
+    const restoreIcon = document.getElementById('win-restore-icon');
+
+    const syncMaximized = async () => {
+      try {
+        const maximized = await currentWindow.isMaximized();
+        if (maxIcon) maxIcon.hidden = maximized;
+        if (restoreIcon) restoreIcon.hidden = !maximized;
+        if (maxBtn) {
+          const label = maximized ? '还原' : '最大化';
+          maxBtn.setAttribute('aria-label', label);
+          maxBtn.title = label;
+        }
+      } catch {
+        // Ignore transient window state query errors.
+      }
+    };
+
+    minBtn?.addEventListener('click', () => {
+      currentWindow.minimize().catch(() => {});
+    });
+    maxBtn?.addEventListener('click', () => {
+      currentWindow.toggleMaximize().then(syncMaximized).catch(() => {});
+    });
+    closeBtn?.addEventListener('click', () => {
+      currentWindow.close().catch(() => {});
+    });
+
+    const titlebar = document.querySelector('.titlebar');
+    titlebar?.addEventListener('mousedown', (event) => {
+      if (event.button !== 0) return;
+      if (event.target.closest('button, input, select, textarea, a, .views, .window-controls')) return;
+      if (event.detail === 2) {
+        currentWindow.toggleMaximize().then(syncMaximized).catch(() => {});
+      } else {
+        currentWindow.startDragging().catch(() => {});
+      }
+    });
+
+    window.addEventListener('resize', () => {
+      syncMaximized();
+    });
+    syncMaximized();
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', setupWindowControls, { once: true });
+  } else {
+    setupWindowControls();
+  }
+})();

@@ -1,29 +1,45 @@
 # Terminal Motion
 
-Windows x64 **AI CLI 启动台与项目对话终端工作台**，围绕日常 AI 编码 CLI 与多项目对话管理设计，零构建、轻量离线运行。
+基于 **Tauri 2 + Rust** 构建的 Windows x64 本地 AI CLI 工作台（原生 ConPTY 终端，无 Electron 运行时依赖）。打开 `dist/tauri/Terminal Motion-win32-x64/TerminalMotion.exe`，选择项目即可直接启动 AI CLI 或 Shell 会话。
 
 ## 核心能力
 
-- **项目与分支**。从侧栏「＋」新建目录并初始化 Git，以 HTTPS 地址克隆公开 GitHub 仓库，或打开已有目录。在项目卡片和对话启动窗口可以选择本地分支，以及仓库已有的远端跟踪分支。
-- **原生 AI 对话**。选择 Antigravity 或 Pi 后，可在每次启动前更改模型 ID 和推理强度。偏好保存在工作台。Antigravity 的原生 `/context` 面板显示上下文分布，Pi 报告标准页脚用量时，工作台会显示已用和剩余百分比。
-- **工作台设置**。可以设置新项目的父目录，查看项目标准目录中发现的 Skills、Plugins／Extensions 和 MCP 配置。实际加载状态以当前 CLI 会话为准。启动时在后台查询公开发行版本。启动台和设置页都提供安装、更新入口，确认命令后在内置终端执行，结束后重新检测本机版本。
-- **项目侧栏**。可以置顶、筛选目录，查看运行中的会话，展开本机 Codex、Claude Code 和 Pi 历史记录续聊。
-- **精致终端工作台**：
+- **零摩擦快速启动**：首页可新建 Git 项目、通过 HTTPS/SSH 地址克隆仓库或打开已有目录。选好项目后，点击已安装的 AI CLI（Antigravity、Pi、Codex、Claude Code 等）直接按上次偏好启动；点击配置图标或 `Shift+点击` 可在启动前调整 Git 分支、模型与推理强度。
+- **Agent 状态感知与桌面通知**：实时追踪会话的运行中、需关注（BEL / OSC 9 / 99 / 777）、待输入、完成与异常状态；当非当前标签或未聚焦窗口进入需关注/待输入/结束状态时发送 Windows 桌面通知，点击可切回对应会话。
+- **双模式主题与外观**：内置 Linear 风格暗色主题（Graphite、Tokyo Night、Catppuccin、Nord）与 Cursor 风格浅色主题（Cursor Paper），支持跟随系统切换并同步窗口主题；可自定义等宽/中文字体栈、字号与行高，设置页提供实时终端渲染预览。
+- **项目侧栏与工作台设置**：支持置顶与筛选项目、浏览与展开本机 Codex / Claude Code / Pi 历史记录续聊而不打断当前终端；集中查看项目 Skills、Plugins/Extensions、MCP 配置及 CLI 本机/最新版本，内置终端一键安装与更新。
+- **终端安全快捷键与高频交互**：
   - 自动探测 PowerShell 7 (`pwsh`)、Windows PowerShell、Command Prompt 与 Git Bash；
-  - 内置 4 套暗色终端配色（Graphite / Tokyo Night / Catppuccin / Nord）、字号与行高调节、底部极简状态栏（路径、Git 分支、状态与行列数）；
-  - 配备「+ 新建对话」锚定菜单、终端内搜索（`Ctrl+F`）、右键智能复制/粘贴、双击标签重命名、退出一键重启与 `Ctrl+K` 全局命令面板。
+  - 终端聚焦时将 `Ctrl+W`、`Ctrl+K`、`Ctrl+F`、`Ctrl+B`、`Ctrl+T` 完整透传给 PTY；工作台快捷键采用 `Ctrl+Shift+T`（新建标签）、`Ctrl+Shift+W`（关闭标签，运行中默认二次确认）、`Ctrl+Shift+F`（支持大小写/正则的终端搜索）、`Ctrl+Shift+K` / `Ctrl+Shift+P`（全局命令面板）、`Ctrl+Shift+B`（切换侧栏）、`Ctrl+1..9` / `Ctrl+Tab`（切换标签）、`Ctrl+,`（打开设置）及 `Ctrl+=` / `-` / `0`（缩放字号）；
+  - 统一终端右键菜单（复制、粘贴、阅读选区、搜索、清屏、新建标签）；支持括号粘贴模式下的大文本直贴与非括号模式编辑框校验；截图粘贴与文件拖放自动插入带引号的本地路径并在会话结束后清理临时图片。
 
 ## 开发与打包
 
-使用 Node.js 22.12 或更高版本，在 Windows x64 上执行：
+需要 Windows x64 环境、Rust 工具链（Cargo）与 WebView2 运行时（语法检查脚本使用 Node.js）：
 
 ```powershell
-npm ci
-npm start
+# 启动开发窗口
+npm run dev
+# 或直接运行：cargo run --manifest-path src-tauri/Cargo.toml
+
+# 静态检查（前端 JS 语法 + Rust 编译检查）
 npm test
+# 分步执行：npm run check / npm run check:rust
+
+# 构建发布版并打包 ZIP + SHA256 到 dist/tauri/
 npm run package
+# 或直接运行：powershell -NoProfile -ExecutionPolicy Bypass -File scripts/package-tauri.ps1
 ```
 
-- CLI 目录与安装/续聊配置：`src/cli-catalog.cjs`
-- 本机历史对话与 Git 分支扫描：`src/history-scanner.cjs`
-- 终端主题、搜索与命令面板：`src/terminal-themes.js`、`src/terminal-search.js`、`src/command-palette.js`
+## 目录结构
+
+- **Rust / Tauri 后端（`src-tauri/src/`）**：
+  - `lib.rs` / `main.rs`：Tauri 命令注册、窗口生命周期、主题与通知桥接
+  - `conpty.rs` / `pty.rs`：Windows ConPTY 会话、Job Object 进程树回收与流控
+  - `cli_catalog.rs` / `history.rs` / `workspace.rs` / `resources.rs`：CLI 探测与版本检查、历史扫描、Git 工作区操作与项目资源发现
+  - `env.rs` / `clipboard.rs` / `window_state.rs`：Windows 注册表 PATH 展开、剪贴板图片处理与窗口状态持久化
+- **前端界面（`src/`）**：
+  - `tauri-bridge.js`：前端 `window.motion` IPC 桥接层
+  - `index.html` / `styles.css` / `terminal-themes.js`：工作台布局、设计令牌与明暗主题定义
+  - `renderer.js` / `workspace-ui.js` / `terminal-tools.js` / `terminal-search.js` / `command-palette.js`：会话状态、快捷键、搜索、粘贴与命令面板交互
+  - `vendor/xterm/` & `fonts/`：内置 xterm.js 渲染器与字体资源

@@ -1,6 +1,8 @@
-function createCommandPalette({ dialog, input, list, closeBtn, getItems }) {
+function createCommandPalette({ dialog, input, list, closeBtn, getItems, onClose }) {
   let visibleItems = [];
   let selectedIndex = 0;
+  let executed = false;
+  let ignoreHover = false;
 
   // Fallback for browsers without native <dialog closedby="any"> light-dismiss
   if (!('closedBy' in HTMLDialogElement.prototype)) {
@@ -16,6 +18,10 @@ function createCommandPalette({ dialog, input, list, closeBtn, getItems }) {
       if (!inside) dialog.close();
     });
   }
+
+  list.addEventListener('pointermove', () => {
+    ignoreHover = false;
+  });
 
   function scoreItem(item, query) {
     if (!query) return 1;
@@ -39,7 +45,7 @@ function createCommandPalette({ dialog, input, list, closeBtn, getItems }) {
       .filter((entry) => entry.score > 0);
     if (query) scored.sort((a, b) => b.score - a.score);
     visibleItems = scored.map((entry) => entry.item);
-    selectedIndex = visibleItems.length ? Math.min(selectedIndex, visibleItems.length - 1) : -1;
+    selectedIndex = visibleItems.length ? Math.min(Math.max(selectedIndex, 0), visibleItems.length - 1) : -1;
 
     list.replaceChildren();
     input.removeAttribute('aria-activedescendant');
@@ -82,26 +88,28 @@ function createCommandPalette({ dialog, input, list, closeBtn, getItems }) {
       main.append(label);
       row.append(main);
 
-      if (item.shortcut) {
-        const kbd = document.createElement('kbd');
-        kbd.className = 'keycap';
-        kbd.textContent = item.shortcut;
-        row.append(kbd);
-      } else if (item.sub) {
+      if (item.sub) {
         const sub = document.createElement('span');
         sub.className = 'palette-item-sub';
         sub.textContent = item.sub;
         row.append(sub);
       }
+      if (item.shortcut) {
+        const kbd = document.createElement('kbd');
+        kbd.className = 'keycap';
+        kbd.textContent = item.shortcut;
+        row.append(kbd);
+      }
 
       row.addEventListener('mouseenter', () => {
+        if (ignoreHover) return;
         selectedIndex = idx;
         syncSelection(false);
       });
       row.addEventListener('click', () => execute(idx));
       list.append(row);
     });
-    syncSelection();
+    syncSelection(false);
   }
 
   function syncSelection(scroll = true) {
@@ -116,15 +124,25 @@ function createCommandPalette({ dialog, input, list, closeBtn, getItems }) {
     });
   }
 
+  function moveSelection(nextIndex) {
+    if (!visibleItems.length) return;
+    ignoreHover = true;
+    selectedIndex = Math.max(0, Math.min(visibleItems.length - 1, nextIndex));
+    syncSelection(true);
+  }
+
   function execute(idx) {
     const item = visibleItems[idx];
     if (!item) return;
+    executed = true;
     dialog.close();
     item.run();
   }
 
   function open() {
     if (dialog.open) return;
+    executed = false;
+    ignoreHover = false;
     input.value = '';
     selectedIndex = 0;
     dialog.showModal();
@@ -139,6 +157,7 @@ function createCommandPalette({ dialog, input, list, closeBtn, getItems }) {
 
   input.addEventListener('input', () => {
     selectedIndex = 0;
+    ignoreHover = false;
     render();
   });
 
@@ -147,15 +166,29 @@ function createCommandPalette({ dialog, input, list, closeBtn, getItems }) {
     if (event.key === 'ArrowDown') {
       event.preventDefault();
       if (visibleItems.length) {
+        ignoreHover = true;
         selectedIndex = (selectedIndex + 1) % visibleItems.length;
-        syncSelection();
+        syncSelection(true);
       }
     } else if (event.key === 'ArrowUp') {
       event.preventDefault();
       if (visibleItems.length) {
+        ignoreHover = true;
         selectedIndex = (selectedIndex - 1 + visibleItems.length) % visibleItems.length;
-        syncSelection();
+        syncSelection(true);
       }
+    } else if (event.key === 'Home') {
+      event.preventDefault();
+      moveSelection(0);
+    } else if (event.key === 'End') {
+      event.preventDefault();
+      moveSelection(visibleItems.length - 1);
+    } else if (event.key === 'PageDown') {
+      event.preventDefault();
+      moveSelection(selectedIndex + 8);
+    } else if (event.key === 'PageUp') {
+      event.preventDefault();
+      moveSelection(selectedIndex - 8);
     } else if (event.key === 'Enter') {
       event.preventDefault();
       execute(selectedIndex);
@@ -166,6 +199,7 @@ function createCommandPalette({ dialog, input, list, closeBtn, getItems }) {
   dialog.addEventListener('close', () => {
     input.setAttribute('aria-expanded', 'false');
     input.removeAttribute('aria-activedescendant');
+    onClose?.({ executed });
   });
 
   return {
