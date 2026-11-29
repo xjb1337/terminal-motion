@@ -659,12 +659,8 @@ function renderLaunchpad() {
         mode: 'continue',
       }));
       continueBtn.className = 'button secondary compact';
-      const updateBtn = button('更新', () => openManagedTask(item, 'update'));
-      updateBtn.className = 'button ghost compact';
-      actions.append(startBtn, continueBtn, updateBtn);
+      actions.append(startBtn, continueBtn, maintenanceButton(item));
     } else {
-      const installBtn = button('一键安装', () => openManagedTask(item, 'install'));
-      installBtn.className = 'button accent-soft compact';
       const copyBtn = button('复制命令', async () => {
         copyBtn.disabled = true;
         try {
@@ -676,7 +672,7 @@ function renderLaunchpad() {
         setTimeout(() => { copyBtn.textContent = '复制命令'; copyBtn.disabled = false; }, 1400);
       });
       copyBtn.className = 'button ghost compact';
-      actions.append(installBtn, copyBtn);
+      actions.append(maintenanceButton(item), copyBtn);
     }
 
     card.append(top, metaBox, actions);
@@ -738,7 +734,7 @@ function renderNewConvPopover() {
   const missingCount = catalog.filter((item) => !item.installed).length;
   if (missingCount > 0) {
     container.append(textSpan('popover-group-title', '扩展'));
-    const installMore = button(`安装更多 AI CLI（${missingCount} 款未安装）…`, () => {
+    const installMore = button(`查看其他 AI CLI（${missingCount} 款未安装）…`, () => {
       closePopover('new-conv-popover');
       launchpadFilter = 'missing';
       updateLaunchpadFilterButtons();
@@ -768,7 +764,7 @@ function renderEmptyStateActions() {
       cliContainer.append(btn);
     }
   } else {
-    const goLaunchpad = button('前往启动台安装 AI CLI', () => setView('launchpad'));
+    const goLaunchpad = button('查看 CLI 启动台', () => setView('launchpad'));
     goLaunchpad.className = 'button primary compact';
     cliContainer.append(goLaunchpad);
   }
@@ -902,12 +898,11 @@ function updateSessionBadge() {
   $('term-clear-btn').disabled = count === 0;
 }
 
-function setStatus(message = '', { canRestart = false, showLaunchpadBtn = false } = {}) {
+function setStatus(message = '', { canRestart = false } = {}) {
   $('terminal-status-text').textContent = message;
   $('terminal-status').hidden = !message;
   $('restart-session').hidden = !canRestart;
   $('choose-session-directory').hidden = !(active?.ended && active.invalidDirectory);
-  $('goto-launchpad-status').hidden = !showLaunchpadBtn;
 }
 
 function selectSession(session) {
@@ -919,10 +914,9 @@ function selectSession(session) {
   $('terminal-empty').hidden = Boolean(session);
   updateSessionBadge();
   setStatus(session?.status, {
-    canRestart: Boolean(session?.ended && session?.target !== 'manage'),
-    showLaunchpadBtn: Boolean(session?.ended && session?.target === 'manage'),
+    canRestart: Boolean(session?.ended && !session.operation),
   });
-  if (session?.cwd) {
+  if (session?.cwd && !session.operation) {
     activeProject = session.cwd;
     expandedProjects.add(normalizeKey(session.cwd));
   }
@@ -947,6 +941,7 @@ function removeSession(session) {
   session.pane.remove();
   session.wrapper.remove();
   selectSession(session === active ? Array.from(sessions.values()).at(-1) : active);
+  if (session.operation && !session.ended) refreshCatalog();
   if (!active) $('new-conv-btn').focus();
 }
 
@@ -998,7 +993,7 @@ async function startSessionProcess(session) {
   session.ended = false;
   session.terminal.options.disableStdin = false;
   session.dot.dataset.ended = 'false';
-  session.status = session.target === 'manage' ? '正在执行安装/更新命令…' : '正在启动终端…';
+  session.status = '正在启动终端…';
   session.closeBtn.disabled = true;
   if (session === active) setStatus(session.status);
 
@@ -1007,9 +1002,9 @@ async function startSessionProcess(session) {
     result = await window.motion.start({
       id: session.id,
       target: session.target,
-      shellId: session.shellId,
       cliId: session.cliId,
-      action: session.action,
+      operation: session.operation,
+      shellId: session.shellId,
       mode: session.mode,
       model: session.model,
       effort: session.effort,
@@ -1021,7 +1016,10 @@ async function startSessionProcess(session) {
   } catch {
     result = { error: '终端服务暂时不可用。' };
   }
-  if (session.disposed) return;
+  if (session.disposed) {
+    window.motion.close(session.id);
+    return;
+  }
   session.closeBtn.disabled = false;
   if (result.cwd) {
     session.cwd = result.cwd;
@@ -1041,8 +1039,7 @@ async function startSessionProcess(session) {
   }
   if (session === active) {
     setStatus(session.status, {
-      canRestart: Boolean(session.ended && session.target !== 'manage'),
-      showLaunchpadBtn: Boolean(session.ended && session.target === 'manage'),
+      canRestart: Boolean(session.ended && !session.operation),
     });
   }
   syncProjectHeaders();
@@ -1050,7 +1047,7 @@ async function startSessionProcess(session) {
 }
 
 async function restartActiveSession() {
-  if (!active || !active.ended) return;
+  if (!active || !active.ended || active.operation) return;
   const session = active;
   if (['pi', 'antigravity'].includes(session.target)) {
     const choice = await chooseLaunch(session.target, session.cwd, session);
@@ -1073,15 +1070,6 @@ async function restartActiveSession() {
 function openDefaultShell(cwd) {
   const defaultShell = availableShells[0] || { id: 'powershell', label: 'PowerShell' };
   return openSession('shell', defaultShell.label, { shellId: defaultShell.id, cwd: cwd || activeProject || homeDir });
-}
-
-function openManagedTask(cliItem, action) {
-  const verb = action === 'install' ? '安装' : '更新';
-  return openSession('manage', `${verb} ${cliItem.name}`, {
-    cliId: cliItem.id,
-    action,
-    cwd: activeProject || homeDir,
-  });
 }
 
 async function openSession(target, title, options = {}) {
@@ -1118,7 +1106,7 @@ async function openSession(target, title, options = {}) {
   terminal.loadAddon(fit);
   terminal.open(pane);
 
-  const cli = getCliById(target) || getCliById(options.cliId);
+  const cli = getCliById(target);
   const wrapper = document.createElement('div');
   wrapper.className = 'session-tab';
   const tab = button('', () => selectSession(session));
@@ -1149,7 +1137,7 @@ async function openSession(target, title, options = {}) {
     target,
     shellId,
     cliId: options.cliId,
-    action: options.action,
+    operation: options.operation,
     mode: options.mode || 'new',
     resumeId: options.resumeId || '',
     model: options.model,
@@ -1242,24 +1230,26 @@ window.motion.onData((id, data, bytes) => {
   pumpOutput(session);
 });
 
-window.motion.onExit((id, code) => {
+window.motion.onExit(async (id, code) => {
   const session = sessions.get(id);
   if (!session) return;
   session.ended = true;
   session.terminal.options.disableStdin = true;
   session.dot.dataset.ended = 'true';
-  if (session.target === 'manage') {
-    session.status = code === 0 ? '安装 / 更新完成，已自动刷新本地 CLI 检测。' : `命令已退出 · ${code}`;
-    refreshCatalog();
-  } else {
-    session.status = `进程已退出 · ${code}`;
+  session.status = `进程已退出 · ${code}`;
+  if (session.operation) {
+    session.status = code === 0 ? '命令已完成，正在检测本机版本…' : `命令失败（退出码 ${code}），请查看终端输出。`;
+    if (session === active) setStatus(session.status);
+    await catalogPending;
+    await refreshCatalog();
+    if (session.disposed) return;
+    if (code === 0) {
+      const cli = getCliById(session.cliId);
+      session.status = catalogState !== 'ready' || !cli?.installed ? '命令已完成，尚未确认本机安装状态。'
+        : `命令已完成 · 本机 ${cli.name} ${cli.version || '版本未知'}`;
+    }
   }
-  if (session === active) {
-    setStatus(session.status, {
-      canRestart: session.target !== 'manage',
-      showLaunchpadBtn: session.target === 'manage',
-    });
-  }
+  if (session === active) setStatus(session.status, { canRestart: !session.operation });
   renderProjectTree();
   updateStatusBar();
 });
@@ -1296,16 +1286,7 @@ const commandPalette = createCommandPalette({
           keywords: `continue resume ${cli.id} ${cli.command}`,
           run: () => openSession(cli.id, `${cli.name} · 续聊`, { cwd: activeProject || homeDir, mode: 'continue' }),
         });
-      } else {
-        items.push({
-          group: '安装 AI CLI',
-          label: `一键安装 ${cli.name}`,
-          sub: cli.installCommand,
-          glyph: cli.mark,
-          color: cli.color,
-          keywords: `install cli ${cli.id} ${cli.command}`,
-          run: () => openManagedTask(cli, 'install'),
-        });
+
       }
     }
 
@@ -1427,9 +1408,14 @@ const commandPalette = createCommandPalette({
 });
 
 /* Data Loading */
-async function refreshCatalog() {
+let catalogPending;
+function refreshCatalog() {
+  if (!catalogPending) catalogPending = loadCatalog().finally(() => { catalogPending = undefined; });
+  return catalogPending;
+}
+
+async function loadCatalog() {
   const refresh = $('refresh-catalog');
-  if (refresh.disabled) return;
   refresh.disabled = true;
   catalogState = 'loading';
   $('launchpad-summary').textContent = '正在检测本机 CLI…';
@@ -1582,7 +1568,6 @@ $('choose-session-directory').addEventListener('click', async () => {
   setActiveProject(result.path);
   await restartActiveSession();
 });
-$('goto-launchpad-status').addEventListener('click', () => setView('launchpad'));
 
 $('sidebar-filter').addEventListener('input', (event) => {
   sidebarFilter = event.target.value;

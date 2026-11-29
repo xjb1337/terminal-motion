@@ -6,7 +6,7 @@ const path = require('node:path');
 const os = require('node:os');
 const pty = require('node-pty');
 
-const { CLI_CATALOG, CLI_MAP, buildLaunchArgs, getManagedScript } = require('./cli-catalog.cjs');
+const { CLI_CATALOG, CLI_MAP, buildLaunchArgs } = require('./cli-catalog.cjs');
 const { readGitBranch, scanAllHistory } = require('./history-scanner.cjs');
 const { createProject, branches, switchBranch, releaseVersions } = require('./workspace-tools.cjs');
 const { projectResources } = require('./project-resources.cjs');
@@ -298,16 +298,19 @@ ipcMain.handle('motion:workspace', async (event, action, args) => {
   } catch (err) { return { error: err.message }; }
 });
 
-ipcMain.handle('motion:start', async (event, { id, target, shellId, mode, resumeId, cwd, cols, rows, model, effort, cliId, action }) => {
+ipcMain.handle('motion:start', async (event, { id, target, shellId, mode, resumeId, cwd, cols, rows, model, effort, cliId, operation }) => {
   if (!isLocal(event) || !Number.isSafeInteger(id) || id < 1 || !dimensions(cols, rows)) {
     return { error: '终端参数无效。' };
   }
-  const isManagedTask = target === 'manage';
-  if (target !== 'shell' && !isManagedTask && !CLI_MAP.has(target)) {
+  const management = target === 'maintenance';
+  if (management && (!CLI_MAP.has(cliId) || !['install', 'update'].includes(operation))) {
+    return { error: '未知的 CLI 安装或更新操作。' };
+  }
+  if (!management && target !== 'shell' && !CLI_MAP.has(target)) {
     return { error: '未知的终端应用。' };
   }
   const window = mainWindow;
-  const resolvedCwd = cwd || os.homedir();
+  const resolvedCwd = management ? os.homedir() : cwd || os.homedir();
   if (!(await isDirectory(resolvedCwd))) {
     return { error: `项目目录不可用：${resolvedCwd}`, code: 'INVALID_CWD' };
   }
@@ -316,26 +319,34 @@ ipcMain.handle('motion:start', async (event, { id, target, shellId, mode, resume
   let executable = powershell;
   let args = ['-NoLogo', '-NoProfile'];
 
-  if (target === 'shell') {
+  if (management) {
+    const cli = CLI_MAP.get(cliId);
+    const installed = await findCli(cli.command, env);
+    if (operation === 'install' && installed) return { error: '此 CLI 已安装，请回启动台刷新后选择更新。' };
+    if (operation === 'update' && !installed) return { error: '此 CLI 已移除，请回启动台刷新后选择安装。' };
+    const command = operation === 'install' ? cli.installCommand : cli.updateCommand;
+    let script;
+    if (cliId === 'antigravity' && operation === 'install') {
+      script = command + '; exit 0';
+    } else {
+      const [name, ...argv] = command.split(' ');
+      const file = name === cli.command ? installed : await findCli(name, env);
+      if (!file) return { error: `未找到 ${name}，请安装后重试。` };
+      script = `& ${[file, ...argv].map(quotePs).join(' ')}; exit $LASTEXITCODE`;
+    }
+    const body = `$ErrorActionPreference = 'Stop'; try { ${script} } catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }`;
+    args = ['-NoLogo', '-NoProfile', '-EncodedCommand', Buffer.from(body, 'utf16le').toString('base64')];
+  } else if (target === 'shell') {
     const detected = await detectShells();
     const chosen = detected.find((item) => item.id === shellId) || detected[0];
     if (chosen) {
       executable = chosen.executable;
       args = [...chosen.args];
     }
-  } else if (isManagedTask) {
-    const scriptBody = getManagedScript(cliId, action);
-    if (!scriptBody) return { error: '未找到受支持的安装或更新命令。' };
-    const fullScript = [
-      `Write-Host ">>> ${scriptBody.replaceAll('"', '`"')}" -ForegroundColor Cyan`,
-      scriptBody,
-      'exit $LASTEXITCODE',
-    ].join('; ');
-    args = ['-NoLogo', '-NoProfile', '-EncodedCommand', Buffer.from(fullScript, 'utf16le').toString('base64')];
   } else {
     const cli = CLI_MAP.get(target);
     const file = await findCli(cli.command, env);
-    if (!file) return { error: `未检测到 ${cli.command}，可在启动台一键安装。` };
+    if (!file) return { error: `未检测到 ${cli.command}，可在启动台查看安装信息。` };
     const cliArgs = buildLaunchArgs(target, mode, resumeId);
     if (target === 'pi' || target === 'antigravity') {
       if (model && !/^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,127}$/.test(model)) return { error: '模型 ID 格式无效。' };
@@ -358,6 +369,9 @@ ipcMain.handle('motion:start', async (event, { id, target, shellId, mode, resume
 
   if (window.isDestroyed() || window !== mainWindow) return { error: '窗口已关闭。' };
   if (sessions.has(id) || sessions.size >= maxSessions) return { error: `最多可同时运行 ${maxSessions} 个终端。` };
+  if (management && [...sessions.values()].some(session => session.managing === cliId)) {
+    return { error: '此 CLI 已有安装或更新任务在运行。' };
+  }
 
   try {
     const terminal = pty.spawn(executable, args, {
@@ -384,7 +398,7 @@ ipcMain.handle('motion:start', async (event, { id, target, shellId, mode, resume
       if (!window.isDestroyed()) window.webContents.send('motion:exit', id, exitCode);
     });
     sessions.set(id, {
-      process: terminal, output, exit,
+      process: terminal, output, exit, managing: management ? cliId : null,
       sentOutput: 0, acknowledgedOutput: 0, paused: false,
     });
     const gitBranch = await readGitBranch(resolvedCwd);

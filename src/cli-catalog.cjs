@@ -8,7 +8,7 @@ const CLI_CATALOG = [
     rgb: [154, 239, 209],
     tagline: '轻量终端代码代理，支持扩展与会话分支',
     installCommand: 'npm install -g @earendil-works/pi-coding-agent',
-    updateCommand: 'pi update',
+    updateCommand: 'pi update self',
     versionArgs: ['--version'],
     continueArgs: ['--continue'],
     resumeArgs: (id) => ['--session', id],
@@ -21,7 +21,7 @@ const CLI_CATALOG = [
     color: '#b9b5ff',
     rgb: [185, 181, 255],
     tagline: 'Google Antigravity 代理 CLI 与工作区协作',
-    installCommand: 'irm https://antigravity.google/install.ps1 | iex',
+    installCommand: 'irm https://antigravity.google/cli/install.ps1 | iex',
     updateCommand: 'agy update',
     versionArgs: ['--version'],
     continueArgs: ['--continue'],
@@ -50,7 +50,7 @@ const CLI_CATALOG = [
     rgb: [232, 168, 130],
     tagline: 'Anthropic 终端智能编程与代码库重构助手',
     installCommand: 'npm install -g @anthropic-ai/claude-code',
-    updateCommand: 'npm install -g @anthropic-ai/claude-code@latest',
+    updateCommand: 'claude update',
     versionArgs: ['--version'],
     continueArgs: ['--continue'],
     resumeArgs: (id) => ['--resume', id],
@@ -78,7 +78,7 @@ const CLI_CATALOG = [
     rgb: [126, 231, 168],
     tagline: '开源多模型终端编码工作台',
     installCommand: 'npm install -g opencode-ai',
-    updateCommand: 'npm install -g opencode-ai@latest',
+    updateCommand: 'opencode upgrade',
     versionArgs: ['--version'],
     continueArgs: ['--continue'],
     resumeArgs: () => ['--continue'],
@@ -106,17 +106,8 @@ function buildLaunchArgs(cliId, mode = 'new', resumeId = '') {
   return [];
 }
 
-function getManagedScript(cliId, action) {
-  const cli = CLI_MAP.get(cliId);
-  if (!cli) return undefined;
-  if (action === 'install') return cli.installCommand;
-  if (action === 'update') return cli.updateCommand;
-  return undefined;
-}
-
 module.exports = {
   CLI_CATALOG,
   CLI_MAP,
   buildLaunchArgs,
-  getManagedScript,
 };

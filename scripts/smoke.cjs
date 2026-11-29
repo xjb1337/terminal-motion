@@ -111,6 +111,45 @@ async function checkShellsBeforeHistory(app, window) {
   await window.waitForFunction(() => !document.getElementById('refresh-workspace').disabled);
 }
 
+async function checkMaintenance(window, bin, appEnv) {
+  const dialog = window.locator('#maintenance-dialog');
+  const status = window.locator('#terminal-status-text');
+  for (const [id, cmd, name] of [['pi', 'pi', 'Pi'], ['antigravity', 'agy', 'Antigravity']]) {
+    await window.locator('#workspace-settings').click();
+    assert.equal(await window.evaluate(id => getCliById(id).path, id), path.join(bin, cmd + '.cmd'));
+    const update = window.locator('.version-row').filter({ has: window.getByText(name, { exact: true }) }).getByRole('button', { name: '更新' });
+    await update.click();
+    await dialog.getByRole('button', { name: '取消' }).click();
+    assert.equal(await window.locator('.session-tab').count(), 0);
+    await update.click();
+    assert.equal(await window.locator('#maintenance-command').textContent(), id === 'pi' ? 'pi update self' : 'agy update');
+    await window.locator('#maintenance-confirm').click();
+    await status.filter({ hasText: id === 'pi' ? '本机 Pi 1.0.1' : '退出码 37' }).waitFor();
+    assert.ok(await window.locator('#restart-session').isHidden());
+    await window.getByRole('button', { name: '关闭 更新 ' + name + ' 会话' }).click();
+  }
+
+  const missing = await window.evaluate(() => catalog.find(cli => !cli.installed && cli.installCommand.startsWith('npm ')));
+  if (missing) {
+    const system = path.join(process.env.SystemRoot, 'System32');
+    const firstNpm = require('node:child_process').execFileSync(path.join(system, 'where.exe'), ['npm'], {
+      encoding: 'utf8', cwd: system, env: appEnv,
+    }).split(/\r?\n/).find(p => /\.(cmd|exe|bat)$/i.test(p));
+    assert.equal(firstNpm, path.join(bin, 'npm.cmd'));
+    await writeFile(path.join(bin, 'npm.cmd'), [
+      '@echo off', 'if not "%*"=="' + missing.installCommand.slice(4) + '" exit /b 41',
+      'echo @echo off>"%~dp0' + missing.command + '.cmd"',
+      'echo echo 1.2.3>>"%~dp0' + missing.command + '.cmd"', 'exit /b 0', '',
+    ].join('\r\n'));
+    await window.locator('#launchpad-view').click();
+    const install = window.locator('.cli-card').filter({ has: window.getByText(missing.name, { exact: true }).and(window.locator('.cli-name')) }).getByRole('button', { name: '安装', exact: true });
+    await install.click();
+    await window.locator('#maintenance-confirm').click();
+    await status.filter({ hasText: '本机 ' + missing.name + ' 1.2.3' }).waitFor();
+    await window.getByRole('button', { name: '关闭 安装 ' + missing.name + ' 会话' }).click();
+  }
+}
+
 async function smoke() {
   const root = path.resolve(__dirname, '..');
   const dist = path.join(root, 'dist');
@@ -123,10 +162,13 @@ async function smoke() {
     await mkdir(bin);
     for (const command of ['pi', 'agy']) {
       await writeFile(path.join(bin, command + '.cmd'), [
-        '@echo off', 'if "%1"=="--version" (echo 1.0.0 & exit /b 0)',
+        '@echo off', 'if "%1"=="--version" if exist "%~dp0%~n0.updated" (echo 1.0.1 & exit /b 0)',
+        'if "%1"=="--version" (echo 1.0.0 & exit /b 0)',
+        command === 'pi' ? 'if "%*"=="update self" (type nul >"%~dp0pi.updated" & exit /b 0)' : 'if "%1"=="update" exit /b 37',
         'echo WORKSPACE_ARGS %*', 'set /p ANSWER=', '',
       ].join('\r\n'));
     }
+    await writeFile(path.join(bin, 'npm.cmd'), '@exit /b 42\r\n');
     const pathKey = Object.keys(process.env).find(key => key.toLowerCase() === 'path');
     const appEnv = { ...process.env, [pathKey]: bin + ';' + process.env[pathKey] };
     app = await electron.launch({
@@ -304,6 +346,7 @@ async function smoke() {
       await window.getByRole('button', { name: '关闭 ' + name + ' 会话' }).click();
     }
 
+    await checkMaintenance(window, bin, appEnv);
     await checkHistorySearch(window, profile);
     await checkDirectoryRecovery(app, window, profile);
     await checkTerminalSelection(window);

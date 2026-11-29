@@ -124,7 +124,6 @@
         <div class="terminal-status-actions">
           <button type="button" id="choose-session-directory" class="button secondary mini" hidden>重新选择目录</button>
           <button type="button" id="restart-session" class="button secondary mini" hidden>重启会话</button>
-          <button type="button" id="goto-launchpad-status" class="button secondary mini" hidden>返回启动台</button>
         </div>
       </div>
 
@@ -256,6 +255,14 @@
     </div>
   </div>
 
+  <dialog id="maintenance-dialog" class="work-dialog" aria-labelledby="maintenance-heading">
+    <form method="dialog">
+      <h2 id="maintenance-heading"></h2>
+      <p id="maintenance-version"></p>
+      <pre id="maintenance-command" class="maintenance-command"></pre>
+      <footer><button class="button secondary" value="cancel" autofocus>取消</button><button id="maintenance-confirm" class="button primary" value="confirm"></button></footer>
+    </form>
+  </dialog>
   <dialog id="project-dialog" class="work-dialog" aria-labelledby="project-heading">
     <form id="project-form">
       <h2 id="project-heading">新建项目</h2>

@@ -20,6 +20,35 @@ function availableUpdate(item) {
   return '';
 }
 
+function maintenanceButton(item) {
+  const label = item.installed ? '更新' : '安装';
+  const btn = button(label, () => {
+    const running = [...sessions.values()].find(session => session.cliId === item.id && session.operation && !session.ended);
+    if (running) {
+      setView('terminal');
+      selectSession(running);
+      return;
+    }
+    const dialog = $('maintenance-dialog');
+    if (dialog.open) return;
+    const current = item.installed ? '当前版本 ' + (item.version || '未知') : '本机尚未检测到此 CLI';
+    $('maintenance-heading').textContent = label + ' ' + item.name;
+    $('maintenance-version').textContent = current + (releaseData[item.id] ? ' · 公开版 ' + releaseData[item.id] : '');
+    $('maintenance-command').textContent = item.installed ? item.updateCommand : item.installCommand;
+    $('maintenance-confirm').textContent = '确认' + label;
+    dialog.returnValue = '';
+    dialog.addEventListener('close', () => {
+      if (dialog.returnValue !== 'confirm') return;
+      openSession('maintenance', label + ' ' + item.name, {
+        cliId: item.id, operation: item.installed ? 'update' : 'install', cwd: homeDir,
+      });
+    }, { once: true });
+    dialog.showModal();
+  });
+  btn.className = 'button ' + (item.installed ? 'secondary' : 'primary') + ' compact';
+  return btn;
+}
+
 function renderVersionList() {
   const list = $('versions-list');
   list.replaceChildren();
@@ -31,6 +60,7 @@ function renderVersionList() {
     row.className = 'version-row';
     row.append(textSpan('', item.name), textSpan('mono', item.installed ? item.version || '本机版本未知' : '未安装'));
     if (item.installed) row.append(textSpan(next ? 'new-version' : '', status));
+    row.append(maintenanceButton(item));
     list.append(row);
   }
   if (!list.childElementCount) list.textContent = catalogState === 'loading' ? '正在检测…' : 'CLI 目录暂不可用';
