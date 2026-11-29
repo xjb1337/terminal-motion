@@ -1,3 +1,8 @@
+@font-face {
+  font-family: 'Motion Symbols';
+  src: url('fonts/SymbolsNerdFontMono-Regular.ttf') format('truetype');
+  font-display: swap;
+}
 :root {
   color-scheme: dark;
   interpolate-size: allow-keywords;

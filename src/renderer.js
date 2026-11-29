@@ -1069,6 +1069,7 @@ async function openSession(target, title, options = {}) {
     return;
   }
 
+  await document.fonts.load('14px "Motion Symbols"', '\ue0b0').catch(() => {});
   const id = ++sessionCounter;
   const sessionCwd = options.cwd || activeProject || homeDir;
   const shellId = options.shellId || (target === 'shell' ? availableShells[0]?.id : undefined);
@@ -1079,7 +1080,7 @@ async function openSession(target, title, options = {}) {
 
   const terminal = new Terminal({
     cursorBlink: !motionPreference.matches,
-    fontFamily: 'Cascadia Mono, JetBrains Mono, Consolas, Microsoft YaHei UI, monospace',
+    fontFamily: '"Cascadia Mono", Consolas, "Motion Symbols", "Microsoft YaHei UI", "Segoe UI Symbol", monospace',
     fontSize,
     lineHeight: activeLineHeight.value,
     scrollback: 4000,
