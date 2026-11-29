@@ -6,7 +6,7 @@
   "main": "src/main.cjs",
   "scripts": {
     "start": "electron .",
-    "check": "node --check src/cli-catalog.cjs && node --check src/history-scanner.cjs && node --check src/main.cjs && node --check src/preload.cjs && node --check src/terminal-themes.js && node --check src/terminal-search.js && node --check src/command-palette.js && node --check src/renderer.js && node --check scripts/smoke.cjs && node --check scripts/package.cjs",
+    "check": "node --check src/cli-catalog.cjs && node --check src/history-scanner.cjs && node --check src/workspace-tools.cjs && node --check src/project-resources.cjs && node --check src/workspace-ui.js && node --check src/main.cjs && node --check src/preload.cjs && node --check src/terminal-themes.js && node --check src/terminal-search.js && node --check src/command-palette.js && node --check src/renderer.js && node --check scripts/smoke.cjs && node --check scripts/package.cjs",
     "package": "node scripts/package.cjs",
     "test": "npm run check && node scripts/smoke.cjs"
   },

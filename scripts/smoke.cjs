@@ -119,8 +119,19 @@ async function smoke() {
   const executablePath = process.env.MOTION_TEST_EXE;
   let app;
   try {
+    const bin = path.join(profile, 'test-bin');
+    await mkdir(bin);
+    for (const command of ['pi', 'agy']) {
+      await writeFile(path.join(bin, command + '.cmd'), [
+        '@echo off', 'if "%1"=="--version" (echo 1.0.0 & exit /b 0)',
+        'echo WORKSPACE_ARGS %*', 'set /p ANSWER=', '',
+      ].join('\r\n'));
+    }
+    const pathKey = Object.keys(process.env).find(key => key.toLowerCase() === 'path');
+    const appEnv = { ...process.env, [pathKey]: bin + ';' + process.env[pathKey] };
     app = await electron.launch({
       executablePath,
+      env: appEnv,
       args: [...(executablePath ? [] : [root]), `--user-data-dir=${profile}`],
       timeout: 20000,
     });
@@ -141,7 +152,6 @@ async function smoke() {
     const missingCards = await window.locator('.cli-card').count();
     assert.equal(installedCards + missingCards, 6);
     if (missingCards > 0) {
-      await window.locator('.cli-card').first().getByRole('button', { name: '一键安装', exact: true }).waitFor();
       await window.locator('.cli-card').first().getByRole('button', { name: '复制命令', exact: true }).waitFor();
     }
     await window.getByRole('button', { name: '全部', exact: true }).click();
@@ -263,16 +273,35 @@ async function smoke() {
     await window.getByRole('button', { name: '关闭 主工作台 会话' }).click();
     await window.locator('#terminal-empty').waitFor({ state: 'visible' });
 
-    // Optional local Pi CLI launch from Launchpad
+    // Exercise the real ConPTY and launch argument path with isolated CLI fixtures.
     await window.getByRole('button', { name: '启动台', exact: true }).click();
-    const piCard = window.locator('.cli-card', { hasText: 'Pi' }).first();
-    const piStart = piCard.getByRole('button', { name: '新建对话', exact: true });
-    if (await piStart.isVisible()) {
-      await piStart.click();
-      await window.getByRole('button', { name: '关闭 Pi 会话' }).waitFor();
-      await screen.filter({ hasText: /pi v\d|pi \(v?\d|\/login|no models available/i }).first().waitFor();
-      await window.getByRole('button', { name: '关闭 Pi 会话' }).click();
-      console.log('Pi CLI started from Launchpad in the embedded terminal.');
+    await window.evaluate(cwd => localStorage.setItem('motion-project-parent', cwd), profile);
+    await window.locator('#add-project').click();
+    await window.locator('#project-name').fill('工作区');
+    await window.locator('#project-submit').click();
+    await window.locator('#project-dialog').waitFor({ state: 'hidden' });
+    const project = path.join(profile, '工作区');
+    const git = require('node:util').promisify(require('node:child_process').execFile);
+    assert.equal((await git('git', ['branch', '--show-current'], { cwd: project })).stdout.trim(), 'main');
+    await git('git', ['-c', 'core.hooksPath=NUL', '-c', 'commit.gpgSign=false', '-c', 'user.name=Smoke', '-c', 'user.email=smoke@example.invalid', 'commit', '--allow-empty', '-m', 'fixture'], { cwd: project });
+    await git('git', ['branch', 'feature-test'], { cwd: project });
+    await window.locator('#branch-picker').click();
+    await window.locator('#launch-branch').selectOption('local:feature-test');
+    await window.locator('#launch-submit').click();
+    await window.locator('#launch-dialog').waitFor({ state: 'hidden' });
+    assert.equal((await git('git', ['branch', '--show-current'], { cwd: project })).stdout.trim(), 'feature-test');
+    await mkdir(path.join(project, '.agents', 'skills', 'demo'), { recursive: true });
+    await writeFile(path.join(project, '.agents', 'skills', 'demo', 'SKILL.md'), 'demo');
+    await window.locator('#workspace-settings').click();
+    await window.locator('#resource-list').getByText(/demo/).waitFor();
+    await window.locator('#terminal-view').click();
+    for (const [name, flag] of [['Pi', '--thinking'], ['Antigravity', '--effort']]) {
+      await window.locator('#empty-cli-actions').getByRole('button', { name: new RegExp(name) }).click();
+      await window.locator('#launch-model').fill('fixture-model');
+      await window.locator('#launch-effort').selectOption('high');
+      await window.locator('#launch-submit').click();
+      await screen.filter({ hasText: 'WORKSPACE_ARGS --model fixture-model ' + flag + ' high' }).first().waitFor();
+      await window.getByRole('button', { name: '关闭 ' + name + ' 会话' }).click();
     }
 
     await checkHistorySearch(window, profile);

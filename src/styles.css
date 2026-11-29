@@ -672,6 +672,36 @@ button:disabled { cursor: default; opacity: 0.42; }
 .cli-shortcut { display: flex; align-items: center; gap: 9px; padding: 11px; border-radius: var(--radius-md); border: 1px solid var(--hairline-strong); background: var(--surface-2); color: var(--ink); font-size: 13px; text-align: left; }
 .cli-shortcut .conv-glyph { width: 26px; height: 26px; flex-basis: 26px; font-size: 12px; }
 .cli-shortcut:hover, .cli-shortcut:focus-visible { background: var(--surface-3); border-color: var(--accent); }
+.new-version { color: var(--accent); font-size: 11px; }
+.work-dialog { width: min(490px, 90vw); max-height: 84vh; overflow-y: auto; border: 1px solid var(--hairline-strong); border-radius: 12px; padding: 22px; background: var(--surface-1); color: var(--ink); }
+.work-dialog::backdrop { background: rgb(0 0 0 / 60%); }
+.work-dialog h2 { margin: 0; font-size: 21px; }
+.work-dialog h3 { font-size: 15px; margin: 22px 0 10px; }
+.work-dialog h4 { margin: 12px 0 4px; }
+.work-dialog header, .work-dialog footer { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.work-dialog footer { justify-content: flex-end; margin-top: 18px; }
+#project-existing { margin-right: auto; }
+.work-dialog label { display: grid; gap: 6px; margin-top: 14px; color: var(--ink-muted); font-size: 13px; }
+.work-dialog input, .work-dialog select { font: inherit; border: 1px solid var(--hairline-strong); background: var(--surface-2); color: var(--ink); border-radius: 6px; width: 100%; min-height: 35px; padding: 5px 9px; }
+.work-dialog p, .resource-values { font-size: 13px; color: var(--ink-subtle); line-height: 1.6; overflow-wrap: anywhere; }
+.resource-values { display: block; white-space: pre-line; }
+.command-links { display: flex; flex-wrap: wrap; gap: 8px; }
+.version-row { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; padding: 7px 0; border-bottom: 1px solid var(--hairline); font-size: 12px; }
+.version-row .mono { margin-left: auto; }
+#settings-parent, #project-parent { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+#workspace-settings { app-region: no-drag; }
+#usage-button { min-height: 20px; font-size: 11px; }
+.work-dialog p[role=status]:empty { display: none; }
+.settings-view { flex: 1; min-width: 0; overflow-y: auto; background: var(--canvas); }
+.settings-content { max-width: 860px; margin: auto; padding: 28px clamp(18px, 3vw, 44px) 40px; }
+.settings-section { margin-top: 18px; padding: 18px; border: 1px solid var(--hairline); border-radius: var(--radius-lg); background: var(--surface-1); }
+.settings-section h2 { font-size: 16px; margin: 0 0 12px; }
+.settings-section h4 { margin: 12px 0 3px; }
+.settings-section p { font-size: 13px; color: var(--ink-subtle); overflow-wrap: anywhere; line-height: 1.5; }
+.settings-section-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.settings-section-head h2 { margin: 0; }
+.settings-section select { font: inherit; padding: 5px 8px; background: var(--surface-2); color: var(--ink); border: 1px solid var(--hairline-strong); border-radius: 6px; }
+#workspace-settings[aria-pressed=true] { color: var(--accent); border-color: var(--accent); }
 .empty-shell-row { display: flex; flex-wrap: wrap; gap: 7px; }
 
 /* Bottom Statusbar */

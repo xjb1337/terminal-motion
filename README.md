@@ -4,8 +4,10 @@ Windows x64 **AI CLI 启动台与项目对话终端工作台**，围绕日常 AI
 
 ## 核心能力
 
-- **CLI 启动台**：统一管理 **Pi**、**Antigravity**、**Codex**、**Claude Code**、**Gemini CLI**、**OpenCode** 6 款主流 AI CLI；自动探测本地安装状态与版本号，已安装项支持「新建对话 / 续聊上次 / 一键更新」，未安装项支持在内置终端透明执行「一键安装」并在完成后自动刷新检测。
-- **项目与双层对话侧栏**：支持添加、置顶与筛选项目目录，自动从本机 CLI 会话中发现曾工作过的项目并读取 Git 当前分支；在项目树下分层展示「活跃对话」与自动扫描的「本机历史对话」（Codex / Claude Code / Pi / Antigravity），点击历史记录直接用对应 CLI 参数续聊。
+- **项目与分支**。从侧栏「＋」新建目录并初始化 Git，以 HTTPS 地址克隆公开 GitHub 仓库，或打开已有目录。在项目卡片和对话启动窗口可以选择本地分支，以及仓库已有的远端跟踪分支。
+- **原生 AI 对话**。选择 Antigravity 或 Pi 后，可在每次启动前更改模型 ID 和推理强度。偏好保存在工作台。Antigravity 的原生 `/context` 面板显示上下文分布，Pi 报告标准页脚用量时，工作台会显示已用和剩余百分比。
+- **工作台设置**。可以设置新项目的父目录，查看项目标准目录中发现的 Skills、Plugins／Extensions 和 MCP 配置。实际加载状态以当前 CLI 会话为准。启动时在后台查询公开发行版本。启动台和设置页会显示可用的更新。
+- **项目侧栏**。可以置顶、筛选目录，查看运行中的会话，展开本机 Codex、Claude Code 和 Pi 历史记录续聊。
 - **精致终端工作台**：
   - 自动探测 PowerShell 7 (`pwsh`)、Windows PowerShell、Command Prompt 与 Git Bash；
   - 内置 4 套暗色终端配色（Graphite / Tokyo Night / Catppuccin / Nord）、字号与行高调节、底部极简状态栏（路径、Git 分支、状态与行列数）；

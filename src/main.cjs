@@ -8,6 +8,8 @@ const pty = require('node-pty');
 
 const { CLI_CATALOG, CLI_MAP, buildLaunchArgs, getManagedScript } = require('./cli-catalog.cjs');
 const { readGitBranch, scanAllHistory } = require('./history-scanner.cjs');
+const { createProject, branches, switchBranch, releaseVersions } = require('./workspace-tools.cjs');
+const { projectResources } = require('./project-resources.cjs');
 
 const runFile = promisify(execFile);
 const system = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32');
@@ -258,9 +260,7 @@ ipcMain.handle('motion:shells', async (event) => {
 
 ipcMain.handle('motion:history', async (event) => {
   if (!isLocal(event)) return { conversations: [], discoveredProjects: [] };
-  const env = await terminalEnvironment();
-  const agyExe = await findCli('agy', env);
-  return scanAllHistory({ homeDir: os.homedir(), agyExe, env });
+  return scanAllHistory({ homeDir: os.homedir() });
 });
 
 ipcMain.handle('motion:git-branches', async (event, dirs) => {
@@ -282,7 +282,23 @@ ipcMain.handle('motion:pick-directory', async (event, defaultPath) => {
   return { canceled: false, path: result.filePaths[0] };
 });
 
-ipcMain.handle('motion:start', async (event, { id, target, shellId, cliId, mode, resumeId, action, cwd, cols, rows }) => {
+const workspaceActions = {
+  create: (git, args) => createProject(git, args),
+  branches: (git, args) => branches(git, args.cwd),
+  switch: (git, args) => switchBranch(git, args.cwd, args.ref),
+};
+ipcMain.handle('motion:workspace', async (event, action, args) => {
+  if (!isLocal(event)) return { error: '窗口不可用。' };
+  try {
+    if (action === 'resources') return { value: await projectResources(args.cwd, args.cli) };
+    if (action === 'versions') return { value: await releaseVersions(args.ids) };
+    if (!Object.hasOwn(workspaceActions, action)) return { error: '未知操作。' };
+    const exe = await findCli('git', await terminalEnvironment());
+    return { value: await workspaceActions[action](exe, args) };
+  } catch (err) { return { error: err.message }; }
+});
+
+ipcMain.handle('motion:start', async (event, { id, target, shellId, mode, resumeId, cwd, cols, rows, model, effort, cliId, action }) => {
   if (!isLocal(event) || !Number.isSafeInteger(id) || id < 1 || !dimensions(cols, rows)) {
     return { error: '终端参数无效。' };
   }
@@ -321,6 +337,15 @@ ipcMain.handle('motion:start', async (event, { id, target, shellId, cliId, mode,
     const file = await findCli(cli.command, env);
     if (!file) return { error: `未检测到 ${cli.command}，可在启动台一键安装。` };
     const cliArgs = buildLaunchArgs(target, mode, resumeId);
+    if (target === 'pi' || target === 'antigravity') {
+      if (model && !/^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,127}$/.test(model)) return { error: '模型 ID 格式无效。' };
+      if (model) cliArgs.push('--model', model);
+      if (effort) {
+        const levels = target === 'pi' ? ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] : ['low', 'medium', 'high', 'xhigh', 'max'];
+        if (!levels.includes(effort)) return { error: '不支持的推理强度。' };
+        cliArgs.push(target === 'pi' ? '--thinking' : '--effort', effort);
+      }
+    }
     if (/\.exe$/i.test(file)) {
       executable = file;
       args = cliArgs;

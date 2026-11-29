@@ -1,6 +1,7 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('motion', {
+  workspace: (action, args) => ipcRenderer.invoke('motion:workspace', action, args),
   catalog: () => ipcRenderer.invoke('motion:catalog'),
   shells: () => ipcRenderer.invoke('motion:shells'),
   history: () => ipcRenderer.invoke('motion:history'),

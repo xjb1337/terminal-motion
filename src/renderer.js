@@ -291,6 +291,7 @@ function syncProjectHeaders() {
 
   $('launchpad-project-label').textContent = shortDirName(activeProject || homeDir);
   $('launchpad-pick-project').title = `目标项目：${activeProject || homeDir || '~'}`;
+  if (!$('settings-view').hidden && $('settings-project').textContent !== (activeProject || homeDir)) renderProjectResources();
   updateStatusBar();
 }
 
@@ -312,6 +313,8 @@ function updateStatusBar() {
   }
   $('status-theme').textContent = activeTheme.name;
   $('status-font').textContent = `${fontSize}px`;
+  $('usage-button').hidden = !active || !['antigravity', 'pi'].includes(active.target);
+  $('usage-button').textContent = active?.target === 'pi' ? nativeUsage(active) || '上下文' : '上下文 · /context';
 }
 
 function syncSidebarState() {
@@ -330,12 +333,14 @@ function setView(viewName) {
   initialViewResolved = true;
   const isTerminal = viewName === 'terminal';
   $('terminal-view').setAttribute('aria-pressed', String(isTerminal));
-  $('launchpad-view').setAttribute('aria-pressed', String(!isTerminal));
+  $('launchpad-view').setAttribute('aria-pressed', String(viewName === 'launchpad'));
+  $('workspace-settings').setAttribute('aria-pressed', String(viewName === 'settings'));
   $('terminal').hidden = !isTerminal;
-  $('launchpad').hidden = isTerminal;
+  $('launchpad').hidden = viewName !== 'launchpad';
+  $('settings-view').hidden = viewName !== 'settings';
   if (!isTerminal) {
     terminalSearch.close();
-    renderLaunchpad();
+    if (viewName === 'launchpad') renderLaunchpad();
   } else if (active) {
     active.fit.fit();
     active.terminal.focus();
@@ -487,7 +492,13 @@ function renderProjectTree() {
     }
 
     if (visibleHistory.length) {
-      children.append(textSpan('tree-sublabel', '历史对话'));
+      const history = document.createElement('details');
+      history.open = Boolean(query);
+      const label = document.createElement('summary');
+      label.className = 'tree-sublabel';
+      label.textContent = '历史对话 · ' + visibleHistory.length;
+      history.append(label);
+      children.append(history);
       for (const conv of visibleHistory) {
         const cli = getCliById(conv.cliId);
         const convBtn = button('', () => resumeHistoryConversation(conv, project.path));
@@ -500,7 +511,7 @@ function renderProjectTree() {
           textSpan('conv-title', conv.title),
           textSpan('conv-meta', formatRelativeTime(conv.updatedAt)),
         );
-        children.append(convBtn);
+        history.append(convBtn);
       }
     } else if (!visibleSessions.length) {
       children.append(textSpan('tree-empty-hint', '暂无活跃或历史对话'));
@@ -628,6 +639,8 @@ function renderLaunchpad() {
       textSpan('', item.installed ? (item.version || '已安装') : '未安装'),
     );
     top.append(idWrap, badge);
+    const latest = availableUpdate(item);
+    if (latest) titleWrap.append(textSpan('new-version', '有新版 ' + latest));
 
     const metaBox = document.createElement('div');
     metaBox.className = 'cli-meta-box';
@@ -751,6 +764,7 @@ function renderEmptyStateActions() {
       glyph.style.setProperty('--item-color', item.color);
       glyph.setAttribute('aria-hidden', 'true');
       btn.append(glyph, textSpan('', item.name));
+      if (availableUpdate(item)) btn.append(textSpan('new-version', '有新版'));
       cliContainer.append(btn);
     }
   } else {
@@ -866,6 +880,7 @@ function pumpOutput(session) {
   const next = session.outputQueue.shift();
   if (!next) {
     acknowledgeOutput(session, true);
+    if (session === active && session.target === 'pi') $('usage-button').textContent = nativeUsage(session) || '上下文';
     return;
   }
   session.writing = true;
@@ -996,6 +1011,8 @@ async function startSessionProcess(session) {
       cliId: session.cliId,
       action: session.action,
       mode: session.mode,
+      model: session.model,
+      effort: session.effort,
       resumeId: session.resumeId,
       cwd: session.cwd,
       cols: session.terminal.cols,
@@ -1035,6 +1052,11 @@ async function startSessionProcess(session) {
 async function restartActiveSession() {
   if (!active || !active.ended) return;
   const session = active;
+  if (['pi', 'antigravity'].includes(session.target)) {
+    const choice = await chooseLaunch(session.target, session.cwd, session);
+    if (!choice || session.disposed || !session.ended) return;
+    Object.assign(session, choice);
+  }
   sessions.delete(session.id);
   const newId = ++sessionCounter;
   session.id = newId;
@@ -1069,9 +1091,14 @@ async function openSession(target, title, options = {}) {
     return;
   }
 
+  const sessionCwd = options.cwd || activeProject || homeDir;
+  if (target === 'pi' || target === 'antigravity') {
+    const choice = await chooseLaunch(target, sessionCwd);
+    if (!choice) return;
+    Object.assign(options, choice);
+  }
   await document.fonts.load('14px "Motion Symbols"', '\ue0b0').catch(() => {});
   const id = ++sessionCounter;
-  const sessionCwd = options.cwd || activeProject || homeDir;
   const shellId = options.shellId || (target === 'shell' ? availableShells[0]?.id : undefined);
 
   const pane = document.createElement('div');
@@ -1125,6 +1152,8 @@ async function openSession(target, title, options = {}) {
     action: options.action,
     mode: options.mode || 'new',
     resumeId: options.resumeId || '',
+    model: options.model,
+    effort: options.effort,
     title,
     cwd: sessionCwd,
     gitBranch: getGitBranch(sessionCwd),
@@ -1417,6 +1446,8 @@ async function refreshCatalog() {
   renderEmptyStateActions();
   renderProjectTree();
 
+  checkPublicVersions();
+  renderVersionList();
   if (!initialViewResolved) {
     initialViewResolved = true;
     const hasAnyInstalled = catalog.some((item) => item.installed);
@@ -1459,6 +1490,7 @@ async function refreshWorkspaceData() {
 /* Global Keyboard Shortcuts */
 document.addEventListener('keydown', (event) => {
   if (event.isComposing || event.keyCode === 229) return;
+  if (document.querySelector('.work-dialog[open]')) return;
   const key = event.key.toLowerCase();
   if (event.ctrlKey && !event.altKey) {
     if (key === 'k') {
@@ -1535,7 +1567,7 @@ $('launchpad-view').addEventListener('click', () => {
   setView('launchpad');
   refreshCatalog();
 });
-$('add-project').addEventListener('click', pickAndAddProject);
+$('add-project').addEventListener('click', openProjectDialog);
 $('empty-pick-project').addEventListener('click', pickAndAddProject);
 $('launchpad-pick-project').addEventListener('click', pickAndAddProject);
 $('refresh-workspace').addEventListener('click', refreshWorkspaceData);
@@ -1566,6 +1598,7 @@ document.querySelectorAll('.filter-pill').forEach((btn) => {
 });
 
 /* Hydration */
+initWorkspaceUI();
 syncSidebarState();
 applyAppearance();
 updateSessionBadge();

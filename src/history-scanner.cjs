@@ -1,10 +1,7 @@
 const { open, readdir, readFile, stat } = require('node:fs/promises');
 const { createReadStream } = require('node:fs');
-const { execFile } = require('node:child_process');
-const { promisify } = require('node:util');
 const path = require('node:path');
 
-const runFile = promisify(execFile);
 
 async function isDirectory(dirPath) {
   if (typeof dirPath !== 'string' || !dirPath.trim()) return false;
@@ -246,44 +243,14 @@ async function scanPiHistory(homeDir) {
   return items;
 }
 
-async function scanAgyHistory(agyExe, env) {
-  if (!agyExe) return [];
-  try {
-    const { stdout } = await runFile(agyExe, ['conversations', 'list', '--sort', 'age', '--limit', '20'], {
-      env,
-      windowsHide: true,
-      timeout: 2500,
-    });
-    const items = [];
-    for (const line of stdout.split(/\r?\n/)) {
-      const match = line.trim().match(/^([0-9a-f-]{8,})\s+[\d.]+\s+\S+\s+(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2})\s+\S+\s+(.*)$/i);
-      if (!match) continue;
-      const [, id, dateStr, rawTitle] = match;
-      const parsedTs = Date.parse(dateStr.replace(' ', 'T'));
-      const cleanTitle = rawTitle.trim();
-      items.push({
-        id,
-        cliId: 'antigravity',
-        cwd: '',
-        title: cleanTitle && cleanTitle !== '(untitled)' ? cleanTitle : `Antigravity ${id.slice(0, 8)}`,
-        updatedAt: Number.isNaN(parsedTs) ? Date.now() : parsedTs,
-      });
-    }
-    return items;
-  } catch {
-    return [];
-  }
-}
-
-async function scanAllHistory({ homeDir, agyExe, env }) {
-  const [codex, claude, pi, agy] = await Promise.all([
+async function scanAllHistory({ homeDir }) {
+  const [codex, claude, pi] = await Promise.all([
     scanCodexHistory(homeDir),
     scanClaudeHistory(homeDir),
     scanPiHistory(homeDir),
-    scanAgyHistory(agyExe, env),
   ]);
 
-  const conversations = [...codex, ...claude, ...pi, ...agy]
+  const conversations = [...codex, ...claude, ...pi]
     .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
     .slice(0, 60);
 
