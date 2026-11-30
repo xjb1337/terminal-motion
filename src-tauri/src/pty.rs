@@ -386,6 +386,15 @@ impl SessionManager {
                 }
             }
 
+            if req.target == "pi" {
+                // ConPTY drops cursor-only moves while the cursor is hidden, so Pi's IME cursor
+                // positioning never reaches xterm.js and the composition box jumps to wherever
+                // the last redraw ended. Showing the hardware cursor keeps those moves.
+                // An explicit `showHardwareCursor` in Pi settings still takes precedence.
+                env.entry("PI_HARDWARE_CURSOR".to_string())
+                    .or_insert_with(|| "1".to_string());
+            }
+
             if file.to_ascii_lowercase().ends_with(".exe") {
                 executable = file;
                 args = cli_args;
