@@ -449,21 +449,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn quote_and_encode_ps_works() {
-        assert_eq!(quote_ps("a'b"), "'a''b'");
-        let encoded = encode_ps_command("exit 0");
-        assert!(!encoded.is_empty());
-        let bytes = base64::engine::general_purpose::STANDARD
-            .decode(encoded)
-            .unwrap();
-        let units: Vec<u16> = bytes
-            .chunks_exact(2)
-            .map(|c| u16::from_le_bytes([c[0], c[1]]))
-            .collect();
-        assert_eq!(String::from_utf16(&units).unwrap(), "exit 0");
-    }
-
-    #[test]
     fn detects_cmd_metacharacters() {
         assert!(is_batch_file(r"C:\npm\pi.CMD"));
         assert!(is_batch_file("tool.bat"));

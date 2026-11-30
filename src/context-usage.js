@@ -89,6 +89,46 @@ function formatPercentDetailed(percent) {
   return `${p.toFixed(1).replace(/\.0$/, '')}%`;
 }
 
+function formatSpeed(tps) {
+  if (tps === null || tps === undefined || !Number.isFinite(Number(tps))) return '--';
+  const n = Math.max(0, Number(tps));
+  return `${n.toFixed(1).replace(/\.0$/, '')} tok/s`;
+}
+
+function formatDurationMs(ms) {
+  if (ms === null || ms === undefined || !Number.isFinite(Number(ms))) return '';
+  const n = Math.max(0, Number(ms));
+  if (n < 1000) return `${Math.round(n)}ms`;
+  if (n < 60_000) {
+    return `${(n / 1000).toFixed(1).replace(/\.0$/, '')}s`;
+  }
+  const totalSec = Math.round(n / 1000);
+  const days = Math.floor(totalSec / 86_400);
+  const hours = Math.floor((totalSec % 86_400) / 3600);
+  const mins = Math.floor((totalSec % 3600) / 60);
+  const secs = totalSec % 60;
+  if (days > 0) return hours > 0 ? `${days}d ${hours}h` : `${days}d`;
+  if (hours > 0) return mins > 0 ? `${hours}h ${mins}m` : `${hours}h`;
+  return secs > 0 ? `${mins}m ${secs}s` : `${mins}m`;
+}
+
+function formatClockTime(tsMs) {
+  if (tsMs === null || tsMs === undefined || !Number.isFinite(Number(tsMs))) return '';
+  const dt = new Date(Number(tsMs));
+  if (Number.isNaN(dt.getTime())) return '';
+  const hh = String(dt.getHours()).padStart(2, '0');
+  const mm = String(dt.getMinutes()).padStart(2, '0');
+  const ss = String(dt.getSeconds()).padStart(2, '0');
+  return `${hh}:${mm}:${ss}`;
+}
+
+function shortSessionRef(ref) {
+  const cleaned = String(ref || '').trim();
+  if (!cleaned) return '';
+  if (cleaned.length <= 10) return cleaned;
+  return cleaned.slice(0, 8);
+}
+
 function formatRateLimitReset(rawTs) {
   if (rawTs === null || rawTs === undefined || !Number.isFinite(Number(rawTs))) return '';
   const num = Number(rawTs);
@@ -377,11 +417,17 @@ function createContextUsageController({
   const pillTrackEl = document.getElementById('usage-pill-track');
   const pillFillEl = document.getElementById('usage-pill-fill');
   const pillTextEl = document.getElementById('usage-pill-text');
+  const pillCacheEl = document.getElementById('usage-pill-cache');
+  const pillCacheValEl = document.getElementById('usage-pill-cache-val');
+  const pillSpeedEl = document.getElementById('usage-pill-speed');
+  const pillSpeedValEl = document.getElementById('usage-pill-speed-val');
   const pinBtnEl = document.getElementById('usage-pin-btn');
 
   const popGlyphEl = document.getElementById('usage-pop-glyph');
   const popCliEl = document.getElementById('usage-pop-cli');
+  const popMetaEl = document.getElementById('usage-pop-meta');
   const popModelEl = document.getElementById('usage-pop-model');
+  const popSessionEl = document.getElementById('usage-pop-session');
   const popSourceEl = document.getElementById('usage-pop-source');
   const popEstimatedEl = document.getElementById('usage-pop-estimated');
   const popPercentEl = document.getElementById('usage-pop-percent');
@@ -389,6 +435,7 @@ function createContextUsageController({
   const popRemainingEl = document.getElementById('usage-pop-remaining');
   const popMeterEl = document.getElementById('usage-pop-meter');
   const popMeterFillEl = document.getElementById('usage-pop-meter-fill');
+  const popHeroBreakdownEl = document.getElementById('usage-hero-breakdown');
   const popEmptyEl = document.getElementById('usage-pop-empty');
   const popMetricsEl = document.getElementById('usage-pop-metrics');
   const popRateLimitEl = document.getElementById('usage-pop-ratelimit');
@@ -400,6 +447,7 @@ function createContextUsageController({
   let outputScanTimer = null;
   let followUpTimer = null;
   let pulseClearTimer = null;
+  let sessionCopyTimer = null;
   let pollInFlight = false;
   let pendingForcePoll = false;
   let pollSeq = 0;
@@ -554,8 +602,8 @@ function createContextUsageController({
       if (withinViewport && anchoredNearTrigger) return;
     }
 
-    const popW = popoverEl.offsetWidth || 328;
-    const popH = popoverEl.offsetHeight || 220;
+    const popW = popoverEl.offsetWidth || 368;
+    const popH = popoverEl.offsetHeight || 280;
     const left = Math.max(margin, Math.min(btnRect.left, window.innerWidth - popW - margin));
     let top = btnRect.top - popH - gap;
     if (top < margin) {
@@ -648,10 +696,46 @@ function createContextUsageController({
       }
     }
 
+    const pillCachePct = snapshot.available
+      ? clampPercent(snapshot.cacheHitPercent ?? snapshot.totalCacheHitPercent)
+      : null;
+    if (pillCacheEl && pillCacheValEl) {
+      if (pillCachePct !== null) {
+        pillCacheEl.hidden = false;
+        pillCacheValEl.textContent = formatPercentDetailed(pillCachePct);
+        pillCacheEl.dataset.hitLevel = pillCachePct >= 75 ? 'high' : pillCachePct >= 40 ? 'mid' : 'low';
+        const kEl = pillCacheEl.querySelector('.usage-pill-k');
+        if (kEl) kEl.textContent = snapshot.cacheHitPercent != null ? '缓存' : '均缓存';
+      } else {
+        pillCacheEl.hidden = true;
+        delete pillCacheEl.dataset.hitLevel;
+      }
+    }
+
+    const pillSpeedVal = snapshot.available
+      ? (snapshot.outputTokensPerSec ?? snapshot.avgOutputTokensPerSec ?? null)
+      : null;
+    if (pillSpeedEl && pillSpeedValEl) {
+      if (pillSpeedVal !== null && Number.isFinite(Number(pillSpeedVal))) {
+        pillSpeedEl.hidden = false;
+        pillSpeedValEl.textContent = formatSpeed(pillSpeedVal);
+        const kEl = pillSpeedEl.querySelector('.usage-pill-k');
+        if (kEl) kEl.textContent = snapshot.outputTokensPerSec != null ? '速度' : '均速';
+      } else {
+        pillSpeedEl.hidden = true;
+      }
+    }
+
     const cliMeta = getCliMeta?.(session.target) || CLI_FALLBACK_META[session.target];
     const parts = [cliMeta?.name || session.target];
     if (snapshot.model) parts.push(snapshot.model);
-    if (snapshot.available) parts.push(text);
+    if (snapshot.available) {
+      parts.push(`上下文 ${text}`);
+      if (pillCachePct !== null) parts.push(`缓存命中 ${formatPercentDetailed(pillCachePct)}`);
+      if (pillSpeedVal !== null && Number.isFinite(Number(pillSpeedVal))) {
+        parts.push(`输出速度 ${formatSpeed(pillSpeedVal)}`);
+      }
+    }
     buttonEl.title = parts.join(' · ');
   }
 
@@ -701,11 +785,24 @@ function createContextUsageController({
       if (cliMeta.color) popGlyphEl.style.setProperty('--item-color', cliMeta.color);
     }
     if (popCliEl) popCliEl.textContent = cliMeta.name || session.target;
+    const modelName = snapshot.model || '';
+    const sessionRef = snapshot.sessionRef || '';
     if (popModelEl) {
-      const modelName = snapshot.model || '';
       popModelEl.hidden = !modelName;
       popModelEl.textContent = modelName;
       popModelEl.title = modelName;
+    }
+    if (popSessionEl) {
+      const shortRef = shortSessionRef(sessionRef);
+      popSessionEl.hidden = !shortRef;
+      popSessionEl.dataset.sessionRef = sessionRef;
+      if (popSessionEl.dataset.copied !== 'true') {
+        popSessionEl.textContent = shortRef ? `#${shortRef}` : '';
+      }
+      popSessionEl.title = sessionRef ? `会话 ID: ${sessionRef}（点击复制）` : '';
+    }
+    if (popMetaEl) {
+      popMetaEl.hidden = !modelName && !sessionRef;
     }
     if (popSourceEl) {
       const src = snapshot.source;
@@ -786,6 +883,39 @@ function createContextUsageController({
       }
     }
 
+    // Hero token composition breakdown
+    if (popHeroBreakdownEl) {
+      popHeroBreakdownEl.replaceChildren();
+      const breakdownItems = [];
+      if (snapshot.available) {
+        if (snapshot.cacheReadTokens != null && snapshot.cacheReadTokens > 0) {
+          breakdownItems.push({ kind: 'cache', label: '缓存', value: formatCompactTokens(snapshot.cacheReadTokens), title: `缓存读取 ${formatExactTokens(snapshot.cacheReadTokens)} tokens` });
+        }
+        if (snapshot.inputTokens != null) {
+          breakdownItems.push({ kind: 'input', label: '新增', value: formatCompactTokens(snapshot.inputTokens), title: `新增输入 ${formatExactTokens(snapshot.inputTokens)} tokens` });
+        }
+        if (snapshot.cacheWriteTokens != null && snapshot.cacheWriteTokens > 0) {
+          breakdownItems.push({ kind: 'write', label: '写入', value: formatCompactTokens(snapshot.cacheWriteTokens), title: `缓存写入 ${formatExactTokens(snapshot.cacheWriteTokens)} tokens` });
+        }
+        if (snapshot.reasoningTokens != null && snapshot.reasoningTokens > 0) {
+          breakdownItems.push({ kind: 'reason', label: '推理', value: formatCompactTokens(snapshot.reasoningTokens), title: `推理思考 ${formatExactTokens(snapshot.reasoningTokens)} tokens` });
+        }
+      }
+      popHeroBreakdownEl.hidden = breakdownItems.length === 0;
+      for (const item of breakdownItems) {
+        const chip = document.createElement('span');
+        chip.className = 'usage-breakdown-item';
+        chip.dataset.kind = item.kind;
+        chip.title = item.title;
+        const dot = document.createElement('span');
+        dot.className = 'usage-breakdown-dot';
+        dot.setAttribute('aria-hidden', 'true');
+        const textNode = document.createTextNode(`${item.label} ${item.value}`);
+        chip.append(dot, textNode);
+        popHeroBreakdownEl.append(chip);
+      }
+    }
+
     // Metrics breakdown grid
     const hasMetrics = Boolean(snapshot.available);
     if (popEmptyEl) popEmptyEl.hidden = hasMetrics;
@@ -794,15 +924,36 @@ function createContextUsageController({
       popMetricsEl.replaceChildren();
       const tiles = [];
 
+      const latestPrompt = (snapshot.inputTokens || 0)
+        + (snapshot.cacheReadTokens || 0)
+        + (snapshot.cacheWriteTokens || 0);
+
       if (snapshot.inputTokens != null) {
+        const hasLargerPrompt = latestPrompt > snapshot.inputTokens;
+        const inputSub = hasLargerPrompt
+          ? `总输入 ${formatCompactTokens(latestPrompt)}`
+          : `${formatExactTokens(snapshot.inputTokens)} tok`;
+        const inputTitle = hasLargerPrompt
+          ? `本轮新增 ${formatExactTokens(snapshot.inputTokens)} tokens · 本轮总输入 ${formatExactTokens(latestPrompt)} tokens`
+          : `本轮输入 ${formatExactTokens(snapshot.inputTokens)} tokens`;
         tiles.push(createMetricTile('当前输入', formatCompactTokens(snapshot.inputTokens), {
-          title: `${formatExactTokens(snapshot.inputTokens)} tokens`,
+          title: inputTitle,
+          sub: inputSub,
         }));
       }
       if (snapshot.cacheReadTokens != null) {
         const hitSub = [formatCompactTokens(snapshot.cacheReadTokens)];
         if (snapshot.totalCacheHitPercent != null) {
           hitSub.push(`累计 ${formatPercentDetailed(snapshot.totalCacheHitPercent)}`);
+        } else if (snapshot.totalCacheReadTokens != null && snapshot.totalCacheReadTokens > snapshot.cacheReadTokens) {
+          hitSub.push(`共 ${formatCompactTokens(snapshot.totalCacheReadTokens)}`);
+        }
+        const cacheTitleParts = [`本轮缓存读取 ${formatExactTokens(snapshot.cacheReadTokens)} tokens`];
+        if (snapshot.cacheHitPercent != null) {
+          cacheTitleParts.push(`命中率 ${formatPercentDetailed(snapshot.cacheHitPercent)}`);
+        }
+        if (snapshot.totalCacheReadTokens != null) {
+          cacheTitleParts.push(`会话累计 ${formatExactTokens(snapshot.totalCacheReadTokens)} tokens`);
         }
         tiles.push(createMetricTile(
           '缓存命中',
@@ -810,39 +961,79 @@ function createContextUsageController({
             ? formatPercentDetailed(snapshot.cacheHitPercent)
             : formatCompactTokens(snapshot.cacheReadTokens),
           {
-            title: `本轮 ${formatExactTokens(snapshot.cacheReadTokens)} tokens 来自缓存，占本轮输入的比例`,
-            sub: snapshot.cacheHitPercent != null ? hitSub.join(' · ') : '',
+            title: cacheTitleParts.join(' · '),
+            sub: snapshot.cacheHitPercent != null ? hitSub.join(' · ') : `${formatExactTokens(snapshot.cacheReadTokens)} tok`,
           },
         ));
       }
       if (snapshot.cacheWriteTokens != null && snapshot.cacheWriteTokens > 0) {
+        const cwSub = snapshot.totalCacheWriteTokens != null && snapshot.totalCacheWriteTokens > snapshot.cacheWriteTokens
+          ? `累计 ${formatCompactTokens(snapshot.totalCacheWriteTokens)}`
+          : `${formatExactTokens(snapshot.cacheWriteTokens)} tok`;
         tiles.push(createMetricTile('缓存写入', formatCompactTokens(snapshot.cacheWriteTokens), {
-          title: `${formatExactTokens(snapshot.cacheWriteTokens)} tokens`,
+          title: `本轮缓存写入 ${formatExactTokens(snapshot.cacheWriteTokens)} tokens`,
+          sub: cwSub,
         }));
       }
       if (snapshot.outputTokens != null) {
+        const outSubParts = [];
+        if (snapshot.reasoningTokens != null && snapshot.reasoningTokens > 0) {
+          outSubParts.push(`推理 ${formatCompactTokens(snapshot.reasoningTokens)}`);
+        }
+        if (snapshot.latestDurationMs != null) {
+          outSubParts.push(`耗时 ${formatDurationMs(snapshot.latestDurationMs)}`);
+        }
+        if (outSubParts.length === 0) {
+          if (snapshot.totalOutputTokens != null) {
+            outSubParts.push(`累计出 ${formatCompactTokens(snapshot.totalOutputTokens)}`);
+          } else {
+            outSubParts.push(`${formatExactTokens(snapshot.outputTokens)} tok`);
+          }
+        }
+        const outTitleParts = [`本轮输出 ${formatExactTokens(snapshot.outputTokens)} tokens`];
+        if (snapshot.latestDurationMs != null) {
+          outTitleParts.push(`响应耗时 ${formatDurationMs(snapshot.latestDurationMs)}`);
+        }
         tiles.push(createMetricTile('本轮输出', formatCompactTokens(snapshot.outputTokens), {
-          title: `${formatExactTokens(snapshot.outputTokens)} tokens`,
+          title: outTitleParts.join(' · '),
+          sub: outSubParts.join(' · '),
+        }));
+      }
+      if (snapshot.outputTokensPerSec != null || snapshot.avgOutputTokensPerSec != null) {
+        const primarySpeed = snapshot.outputTokensPerSec ?? snapshot.avgOutputTokensPerSec;
+        const speedSub = snapshot.outputTokensPerSec != null
+          ? (snapshot.avgOutputTokensPerSec != null
+            ? `平均 ${formatSpeed(snapshot.avgOutputTokensPerSec)}`
+            : (snapshot.latestDurationMs != null ? `耗时 ${formatDurationMs(snapshot.latestDurationMs)}` : ''))
+          : '会话平均';
+        const speedTitleParts = ['本轮输出 token ÷ 响应耗时（含首字等待时间）'];
+        if (snapshot.totalDurationMs != null) {
+          speedTitleParts.push(`累计生成耗时 ${formatDurationMs(snapshot.totalDurationMs)}`);
+        }
+        tiles.push(createMetricTile('输出速度', formatSpeed(primarySpeed), {
+          title: speedTitleParts.join(' · '),
+          sub: speedSub,
         }));
       }
       if (snapshot.reasoningTokens != null && snapshot.reasoningTokens > 0) {
+        const reasonSub = snapshot.outputTokens != null && snapshot.outputTokens > 0
+          ? `占输出 ${formatPercentDetailed((snapshot.reasoningTokens / snapshot.outputTokens) * 100)}`
+          : `${formatExactTokens(snapshot.reasoningTokens)} tok`;
         tiles.push(createMetricTile('推理 Token', formatCompactTokens(snapshot.reasoningTokens), {
-          title: `${formatExactTokens(snapshot.reasoningTokens)} tokens`,
-        }));
-      }
-      if (snapshot.outputTokensPerSec != null) {
-        const avgSpeed = snapshot.avgOutputTokensPerSec;
-        tiles.push(createMetricTile('输出速度', `${snapshot.outputTokensPerSec} tok/s`, {
-          title: '本轮输出 token ÷ 响应耗时，耗时包含等待首个 token 的时间',
-          sub: avgSpeed != null ? `平均 ${avgSpeed} tok/s` : '',
+          title: `本轮推理 ${formatExactTokens(snapshot.reasoningTokens)} tokens`,
+          sub: reasonSub,
         }));
       }
       if (snapshot.costUsd != null) {
+        const costTag = snapshot.costEstimated ? '标价估算' : '日志记录';
+        const costSub = snapshot.turns != null && snapshot.turns > 0
+          ? `${formatUsd(snapshot.costUsd / snapshot.turns)}/轮 · ${costTag}`
+          : (snapshot.costEstimated ? '按标价估算' : '日志记录');
         tiles.push(createMetricTile('会话费用', formatUsd(snapshot.costUsd), {
           title: snapshot.costEstimated
             ? '按模型官方 API 标价（标准档、短上下文）估算，未计订阅额度、中转平台折扣和长上下文加价'
             : '会话日志记录的费用',
-          sub: snapshot.costEstimated ? '按标价估算' : '日志记录',
+          sub: costSub,
         }));
       }
 
@@ -855,13 +1046,58 @@ function createContextUsageController({
         const subParts = [];
         if (snapshot.totalInputTokens != null) subParts.push(`入 ${formatCompactTokens(snapshot.totalInputTokens)}`);
         if (snapshot.totalOutputTokens != null) subParts.push(`出 ${formatCompactTokens(snapshot.totalOutputTokens)}`);
+        const totalTitleParts = [`累计 ${formatExactTokens(cumulativeTotal)} tokens`];
+        if (snapshot.totalInputTokens != null) totalTitleParts.push(`输入 ${formatExactTokens(snapshot.totalInputTokens)}`);
+        if (snapshot.totalOutputTokens != null) totalTitleParts.push(`输出 ${formatExactTokens(snapshot.totalOutputTokens)}`);
+        if (snapshot.totalCacheReadTokens != null) totalTitleParts.push(`缓存读 ${formatExactTokens(snapshot.totalCacheReadTokens)}`);
         tiles.push(createMetricTile('累计消耗', formatCompactTokens(cumulativeTotal), {
-          title: `${formatExactTokens(cumulativeTotal)} tokens`,
+          title: totalTitleParts.join(' · '),
           sub: subParts.join(' · '),
         }));
       }
       if (snapshot.turns != null) {
-        tiles.push(createMetricTile('对话轮次', `${snapshot.turns} 轮`));
+        const turnSub = cumulativeTotal != null && snapshot.turns > 0
+          ? `均 ${formatCompactTokens(Math.round(cumulativeTotal / snapshot.turns))}/轮`
+          : (snapshot.updatedAtMs ? `更新 ${formatClockTime(snapshot.updatedAtMs)}` : '');
+        const turnTitleParts = [`共 ${snapshot.turns} 轮对话`];
+        if (snapshot.totalOutputTokens != null && snapshot.turns > 0) {
+          turnTitleParts.push(`平均每轮输出 ${formatCompactTokens(Math.round(snapshot.totalOutputTokens / snapshot.turns))} tokens`);
+        }
+        tiles.push(createMetricTile('对话轮次', `${snapshot.turns} 轮`, {
+          title: turnTitleParts.join(' · '),
+          sub: turnSub,
+        }));
+      }
+      if (snapshot.available) {
+        const startMs = snapshot.startedAtMs || session.startedAtMs || null;
+        const updatedMs = snapshot.updatedAtMs || null;
+        if (startMs != null) {
+          const endMs = session.ended
+            ? Math.max(startMs, updatedMs || startMs)
+            : Math.max(Date.now(), updatedMs || startMs);
+          const elapsedMs = Math.max(0, endMs - startMs);
+          const durSub = snapshot.totalDurationMs != null
+            ? `生成 ${formatDurationMs(snapshot.totalDurationMs)}`
+            : (updatedMs ? `更新 ${formatClockTime(updatedMs)}` : '');
+          const durTitleParts = [`开始于 ${formatClockTime(startMs)}`];
+          if (updatedMs) durTitleParts.push(`最后更新 ${formatClockTime(updatedMs)}`);
+          if (snapshot.totalDurationMs != null) {
+            durTitleParts.push(`模型累计生成耗时 ${formatDurationMs(snapshot.totalDurationMs)}`);
+          }
+          tiles.push(createMetricTile('会话时长', formatDurationMs(elapsedMs), {
+            title: durTitleParts.join(' · '),
+            sub: durSub,
+          }));
+        } else if (snapshot.totalDurationMs != null) {
+          tiles.push(createMetricTile('生成耗时', formatDurationMs(snapshot.totalDurationMs), {
+            title: `模型累计生成耗时 ${formatDurationMs(snapshot.totalDurationMs)}`,
+            sub: updatedMs ? `更新 ${formatClockTime(updatedMs)}` : '',
+          }));
+        } else if (updatedMs) {
+          tiles.push(createMetricTile('最后更新', formatClockTime(updatedMs), {
+            title: new Date(updatedMs).toLocaleString(),
+          }));
+        }
       }
 
       popMetricsEl.hidden = tiles.length === 0;
@@ -1020,6 +1256,8 @@ function createContextUsageController({
       prevMerged?.contextTokens !== merged.contextTokens
       || prevMerged?.percent !== merged.percent
       || prevMerged?.turns !== merged.turns
+      || prevMerged?.cacheHitPercent !== merged.cacheHitPercent
+      || prevMerged?.outputTokensPerSec !== merged.outputTokensPerSec
     );
 
     if (getActiveSession() === session) {
@@ -1176,6 +1414,29 @@ function createContextUsageController({
         || (getActiveSession()?.id === sessionId ? getActiveSession() : null);
       if (!target || target.disposed) return;
       applyBackendSnapshot(target, snap);
+    });
+  }
+
+  if (popSessionEl) {
+    popSessionEl.addEventListener('click', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      const ref = popSessionEl.dataset.sessionRef || '';
+      if (!ref) return;
+      const showCopied = () => {
+        clearTimeout(sessionCopyTimer);
+        popSessionEl.dataset.copied = 'true';
+        popSessionEl.textContent = '已复制';
+        sessionCopyTimer = setTimeout(() => {
+          sessionCopyTimer = null;
+          delete popSessionEl.dataset.copied;
+          const latestRef = popSessionEl.dataset.sessionRef || '';
+          popSessionEl.textContent = latestRef ? `#${shortSessionRef(latestRef)}` : '';
+        }, 1200);
+      };
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        navigator.clipboard.writeText(ref).then(showCopied).catch(() => {});
+      }
     });
   }
 

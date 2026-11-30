@@ -2116,13 +2116,9 @@ mod tests {
         assert_eq!(parsed.subtasks.len(), 1);
         assert_eq!(parsed.subtasks[0].worker_id, "worker-1");
         assert_eq!(parsed.subtasks[0].files, vec!["src/api.rs"]);
-    }
 
-    #[test]
-    fn parses_plan_json_with_surrounding_prose() {
         let prose = "以下是计划：\n{\"summary\":\"ok\",\"subtasks\":[{\"workerId\":\"worker-2\",\"title\":\"Review\",\"access\":\"readonly\",\"prompt\":\"审查代码\"}]}\n已完成。";
-        let parsed = parse_plan_json(prose).expect("should extract json object");
-        assert_eq!(parsed.subtasks[0].access, "readonly");
+        assert_eq!(parse_plan_json(prose).unwrap().subtasks[0].access, "readonly");
     }
 
     #[test]

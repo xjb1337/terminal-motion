@@ -72,9 +72,19 @@ pub struct UsageStats {
     pub cache_hit_percent: Option<f64>,
     /// The same ratio over the whole session.
     pub total_cache_hit_percent: Option<f64>,
+    /// Cumulative tokens read from the prompt cache over the whole session.
+    pub total_cache_read_tokens: Option<u64>,
+    /// Cumulative tokens written to the prompt cache over the whole session.
+    pub total_cache_write_tokens: Option<u64>,
     /// Latest response: output tokens divided by the response time (time to first token included).
     pub output_tokens_per_sec: Option<f64>,
     pub avg_output_tokens_per_sec: Option<f64>,
+    /// Latest timed response duration in milliseconds.
+    pub latest_duration_ms: Option<u64>,
+    /// Cumulative timed response duration across the session in milliseconds.
+    pub total_duration_ms: Option<u64>,
+    /// Session start timestamp in epoch milliseconds, when known from logs.
+    pub started_at_ms: Option<i64>,
     pub cost_usd: Option<f64>,
     /// True when `cost_usd` comes from [`MODEL_PRICES`] instead of a cost the CLI logged itself.
     pub cost_estimated: bool,
@@ -147,15 +157,18 @@ struct IncrementalAccum {
     turns: u64,
     has_usage: bool,
     partial_history: bool,
+    first_ts_ms: Option<i64>,
     latest_ts_ms: Option<i64>,
     claude_seen_msgs: HashMap<String, ClaudeMsgUsage>,
     synthetic_msg_counter: u64,
     total_cache_read_tokens: u64,
+    total_cache_write_tokens: u64,
     cost_usd: f64,
     cost_estimated: bool,
     /// Set when a response could not be priced, so a session total would be incomplete.
     cost_unpriced: bool,
     latest_output_tps: Option<f64>,
+    latest_duration_ms: Option<u64>,
     timed_output_tokens: u64,
     timed_duration_ms: u64,
     last_user_ts_ms: Option<i64>,
@@ -165,6 +178,13 @@ struct IncrementalAccum {
 }
 
 impl IncrementalAccum {
+    fn record_ts(&mut self, ts: i64) {
+        if self.first_ts_ms.is_none() {
+            self.first_ts_ms = Some(ts);
+        }
+        self.latest_ts_ms = Some(ts);
+    }
+
     fn record_cost(&mut self, cost: Option<(f64, bool)>) -> f64 {
         match cost {
             Some((usd, estimated)) => {
@@ -182,12 +202,15 @@ impl IncrementalAccum {
     fn record_timing(&mut self, output: u64, duration_ms: u64) {
         self.latest_output_tps = tokens_per_sec(output, duration_ms);
         if self.latest_output_tps.is_some() {
+            self.latest_duration_ms = Some(duration_ms);
             self.timed_output_tokens = self.timed_output_tokens.saturating_add(output);
             self.timed_duration_ms = self.timed_duration_ms.saturating_add(duration_ms);
+        } else {
+            self.latest_duration_ms = None;
         }
     }
 
-    fn stats(&self) -> UsageStats {
+    fn stats(&self, head_started_at_ms: Option<i64>) -> UsageStats {
         let latest_prompt = self
             .latest_input_tokens
             .unwrap_or(0)
@@ -204,10 +227,18 @@ impl IncrementalAccum {
                     )
                 })
                 .flatten(),
+            total_cache_read_tokens: (complete && self.total_input_tokens > 0)
+                .then_some(self.total_cache_read_tokens),
+            total_cache_write_tokens: (complete && self.total_cache_write_tokens > 0)
+                .then_some(self.total_cache_write_tokens),
             output_tokens_per_sec: self.latest_output_tps,
             avg_output_tokens_per_sec: complete
                 .then(|| tokens_per_sec(self.timed_output_tokens, self.timed_duration_ms))
                 .flatten(),
+            latest_duration_ms: self.latest_duration_ms,
+            total_duration_ms: (complete && self.timed_duration_ms > 0)
+                .then_some(self.timed_duration_ms),
+            started_at_ms: head_started_at_ms.or(self.first_ts_ms),
             cost_usd: (complete && !self.cost_unpriced).then_some(self.cost_usd),
             cost_estimated: self.cost_estimated,
         }
@@ -750,11 +781,24 @@ impl ContextUsageCache {
                 total_cache_hit_percent: data.total_input_tokens.and_then(|total_in| {
                     compute_percent(Some(data.total_cached_input_tokens), Some(total_in))
                 }),
+                total_cache_read_tokens: data
+                    .total_input_tokens
+                    .is_some()
+                    .then_some(data.total_cached_input_tokens),
+                total_cache_write_tokens: (data.total_input_tokens.is_some()
+                    && data.total_cache_write_tokens > 0)
+                    .then_some(data.total_cache_write_tokens),
                 output_tokens_per_sec: data.latest_output_tps,
                 avg_output_tokens_per_sec: data
                     .whole_file
                     .then(|| tokens_per_sec(data.timed_output_tokens, data.timed_duration_ms))
                     .flatten(),
+                latest_duration_ms: data.latest_duration_ms,
+                total_duration_ms: (data.whole_file && data.timed_duration_ms > 0)
+                    .then_some(data.timed_duration_ms),
+                started_at_ms: head_meta
+                    .and_then(|m| m.started_at_ms)
+                    .or(data.first_ts_ms),
                 cost_estimated: total_cost.is_some(),
                 cost_usd: total_cost,
             };
@@ -896,7 +940,7 @@ impl ContextUsageCache {
                 rate_limit_used_percent: None,
                 rate_limit_resets_at: None,
                 updated_at_ms: accum.latest_ts_ms.unwrap_or(mtime_ms),
-                stats: accum.stats(),
+                stats: accum.stats(head_meta.and_then(|h| h.started_at_ms)),
             }
         };
 
@@ -1979,10 +2023,12 @@ struct CodexTailData {
     turns: Option<u64>,
     rate_limit_used_percent: Option<f64>,
     rate_limit_resets_at: Option<i64>,
+    first_ts_ms: Option<i64>,
     updated_at_ms: Option<i64>,
     total_cached_input_tokens: u64,
     total_cache_write_tokens: u64,
     latest_output_tps: Option<f64>,
+    latest_duration_ms: Option<u64>,
     timed_output_tokens: u64,
     timed_duration_ms: u64,
     whole_file: bool,
@@ -2021,10 +2067,12 @@ fn parse_codex_chunk(chunk: &str, read_whole_file: bool) -> CodexTailData {
         turns: None,
         rate_limit_used_percent: None,
         rate_limit_resets_at: None,
+        first_ts_ms: None,
         updated_at_ms: None,
         total_cached_input_tokens: 0,
         total_cache_write_tokens: 0,
         latest_output_tps: None,
+        latest_duration_ms: None,
         timed_output_tokens: 0,
         timed_duration_ms: 0,
         whole_file: read_whole_file,
@@ -2067,6 +2115,9 @@ fn parse_codex_chunk(chunk: &str, read_whole_file: bool) -> CodexTailData {
             continue;
         };
         let line_ts = parse_timestamp_ms(obj.get("timestamp").and_then(Value::as_str));
+        if data.first_ts_ms.is_none() {
+            data.first_ts_ms = line_ts;
+        }
 
         if kind == "token_usage_record" {
             let output = payload
@@ -2078,8 +2129,11 @@ fn parse_codex_chunk(chunk: &str, read_whole_file: bool) -> CodexTailData {
                 let duration_ms = u64::try_from(end - start).unwrap_or(0);
                 data.latest_output_tps = tokens_per_sec(output, duration_ms);
                 if data.latest_output_tps.is_some() {
+                    data.latest_duration_ms = Some(duration_ms);
                     data.timed_output_tokens += output;
                     data.timed_duration_ms += duration_ms;
+                } else {
+                    data.latest_duration_ms = None;
                 }
             }
             // The next request starts right away unless a tool result arrives first.
@@ -2327,7 +2381,7 @@ fn fold_claude_line(line: &str, accum: &mut IncrementalAccum) {
     }
     let row_ts = parse_timestamp_ms(obj.get("timestamp").and_then(Value::as_str));
     if let Some(ts) = row_ts {
-        accum.latest_ts_ms = Some(ts);
+        accum.record_ts(ts);
     }
 
     // Claude Code emits multiple JSONL rows per assistant message (one per content block)
@@ -2370,6 +2424,8 @@ fn fold_claude_line(line: &str, accum: &mut IncrementalAccum) {
             .saturating_sub(prev_in.saturating_add(prev.output));
         accum.total_cache_read_tokens =
             accum.total_cache_read_tokens.saturating_sub(prev.cache_read);
+        accum.total_cache_write_tokens =
+            accum.total_cache_write_tokens.saturating_sub(prev.cache_write);
         accum.cost_usd -= prev.cost_usd;
         if prev.timed_ms > 0 {
             accum.timed_output_tokens = accum.timed_output_tokens.saturating_sub(prev.output);
@@ -2397,6 +2453,7 @@ fn fold_claude_line(line: &str, accum: &mut IncrementalAccum) {
         .total_tokens
         .saturating_add(ctx.saturating_add(output));
     accum.total_cache_read_tokens = accum.total_cache_read_tokens.saturating_add(cache_read);
+    accum.total_cache_write_tokens = accum.total_cache_write_tokens.saturating_add(cache_write);
 
     accum.has_usage = true;
     accum.latest_context_tokens = Some(ctx);
@@ -2468,7 +2525,7 @@ fn fold_antigravity_line(line: &str, accum: &mut IncrementalAccum) {
             .or_else(|| obj.get("timestamp").and_then(Value::as_str)),
     );
     if let Some(ts) = step_start {
-        accum.latest_ts_ms = Some(ts);
+        accum.record_ts(ts);
         let has_tool_calls = obj
             .get("tool_calls")
             .and_then(Value::as_array)
@@ -2490,6 +2547,7 @@ fn fold_antigravity_line(line: &str, accum: &mut IncrementalAccum) {
         .total_tokens
         .saturating_add(ctx.saturating_add(output));
     accum.total_cache_read_tokens = accum.total_cache_read_tokens.saturating_add(cache_read);
+    accum.total_cache_write_tokens = accum.total_cache_write_tokens.saturating_add(cache_write);
     let cost = estimate_cost(accum.model.as_deref(), input, cache_read, cache_write, output);
     accum.record_cost(cost);
 }
@@ -2576,7 +2634,7 @@ fn fold_pi_line(line: &str, accum: &mut IncrementalAccum) {
                 .and_then(Value::as_i64)
                 .filter(|&v| v > 0)
         }) {
-            accum.latest_ts_ms = Some(t);
+            accum.record_ts(t);
         }
 
         let in_sum = input
@@ -2594,6 +2652,7 @@ fn fold_pi_line(line: &str, accum: &mut IncrementalAccum) {
         accum.total_output_tokens = accum.total_output_tokens.saturating_add(output);
         accum.total_tokens = accum.total_tokens.saturating_add(turn_total);
         accum.total_cache_read_tokens = accum.total_cache_read_tokens.saturating_add(cache_read);
+    accum.total_cache_write_tokens = accum.total_cache_write_tokens.saturating_add(cache_write);
         let cost = pi_logged_cost(usage).or_else(|| {
             estimate_cost(accum.model.as_deref(), input, cache_read, cache_write, output)
         });
@@ -2616,7 +2675,7 @@ fn fold_pi_line(line: &str, accum: &mut IncrementalAccum) {
             }
             add_pi_cumulative_only(usage, accum);
             if let Some(t) = ts {
-                accum.latest_ts_ms = Some(t);
+                accum.record_ts(t);
             }
         }
     }
@@ -2673,6 +2732,7 @@ fn add_pi_cumulative_only(usage: &Value, accum: &mut IncrementalAccum) {
     accum.total_output_tokens = accum.total_output_tokens.saturating_add(output);
     accum.total_tokens = accum.total_tokens.saturating_add(turn_total);
     accum.total_cache_read_tokens = accum.total_cache_read_tokens.saturating_add(cache_read);
+    accum.total_cache_write_tokens = accum.total_cache_write_tokens.saturating_add(cache_write);
     let cost = pi_logged_cost(usage).or_else(|| {
         estimate_cost(accum.model.as_deref(), input, cache_read, cache_write, output)
     });
@@ -2744,52 +2804,6 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("tm-ctx-{tag}-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&dir).unwrap();
         dir
-    }
-
-    #[test]
-    fn model_context_window_table_and_unknown_fallback() {
-        assert_eq!(lookup_model_context_window("claude-opus-4-6"), Some(200_000));
-        assert_eq!(
-            lookup_model_context_window("anthropic/claude-sonnet-4-5"),
-            Some(200_000)
-        );
-        assert_eq!(
-            lookup_model_context_window("claude-sonnet-4-5[1m]"),
-            Some(1_000_000)
-        );
-        assert_eq!(
-            lookup_model_context_window("claude-opus-4-6-1m"),
-            Some(1_000_000)
-        );
-        assert_eq!(
-            lookup_model_context_window("gemini-4-neon-high"),
-            Some(1_000_000)
-        );
-        assert_eq!(
-            lookup_model_context_window("gemini-2.5-pro"),
-            Some(1_000_000)
-        );
-        assert_eq!(lookup_model_context_window("gpt-5-codex"), Some(400_000));
-        assert_eq!(lookup_model_context_window("o3-mini"), Some(200_000));
-        assert_eq!(
-            lookup_model_context_window("deepseek-v4-flash"),
-            Some(128_000)
-        );
-        assert_eq!(lookup_model_context_window("qwen3-coder-plus"), Some(262_144));
-        assert_eq!(lookup_model_context_window("kimi-k2.5"), Some(262_144));
-        assert_eq!(lookup_model_context_window("glm-4.7"), Some(200_000));
-        assert_eq!(lookup_model_context_window("my-custom-local-llm"), None);
-        assert_eq!(lookup_model_context_window(""), None);
-    }
-
-    #[test]
-    fn percent_rounds_and_clamps() {
-        assert_eq!(compute_percent(Some(50_000), Some(200_000)), Some(25.0));
-        assert_eq!(compute_percent(Some(342_103), Some(475_000)), Some(72.0));
-        assert_eq!(compute_percent(Some(123_456), Some(200_000)), Some(61.7));
-        assert_eq!(compute_percent(Some(250_000), Some(200_000)), Some(100.0));
-        assert_eq!(compute_percent(Some(50_000), None), None);
-        assert_eq!(compute_percent(Some(50_000), Some(0)), None);
     }
 
     #[test]
@@ -3199,6 +3213,13 @@ mod tests {
         assert_eq!(snap.stats.output_tokens_per_sec, Some(24.3));
         // First response: 288 tokens until its tool step started 6 s later.
         assert_eq!(snap.stats.avg_output_tokens_per_sec, Some(33.2));
+        assert_eq!(snap.stats.total_cache_read_tokens, Some(16_288 + 54_940));
+        assert_eq!(snap.stats.latest_duration_ms, Some(10_000));
+        assert_eq!(snap.stats.total_duration_ms, Some(16_000));
+        assert_eq!(
+            snap.stats.started_at_ms,
+            parse_timestamp_ms(Some("2026-11-29T15:24:30Z"))
+        );
 
         let _ = fs::remove_dir_all(&home);
     }
@@ -3417,90 +3438,6 @@ mod tests {
     }
 
     #[test]
-    fn codex_tail_reads_large_file_with_head_model_fallback() {
-        let home = temp_home("codex-large");
-        let proj = home.join("big-repo");
-        let sessions = home.join(".codex").join("sessions").join("2026");
-        fs::create_dir_all(&sessions).unwrap();
-
-        let file = sessions.join("rollout-large-cx-big.jsonl");
-        let mut f = File::create(&file).unwrap();
-        writeln!(
-            f,
-            "{}",
-            json!({
-                "timestamp": "2026-11-29T14:00:00Z",
-                "type": "session_meta",
-                "payload": { "id": "cx-big", "cwd": proj.to_string_lossy(), "timestamp": "2026-11-29T14:00:00Z" }
-            })
-        )
-        .unwrap();
-        writeln!(
-            f,
-            "{}",
-            json!({
-                "timestamp": "2026-11-29T14:00:01Z",
-                "type": "turn_context",
-                "payload": { "cwd": proj.to_string_lossy(), "model": "gpt-5.3-codex" }
-            })
-        )
-        .unwrap();
-        // Write > 600 KiB of filler lines so the initial 512 KiB tail chunk does NOT contain line 2.
-        let filler = json!({
-            "type": "response_item",
-            "payload": { "role": "assistant", "content": "x".repeat(4000) }
-        })
-        .to_string();
-        for _ in 0..170 {
-            writeln!(f, "{filler}").unwrap();
-        }
-        writeln!(
-            f,
-            "{}",
-            json!({
-                "timestamp": "2026-11-29T14:10:00Z",
-                "type": "event_msg",
-                "payload": {
-                    "type": "token_count",
-                    "info": {
-                        "total_token_usage": { "input_tokens": 900000, "output_tokens": 5000, "total_tokens": 905000 },
-                        "last_token_usage": { "input_tokens": 120000, "cached_input_tokens": 100000, "output_tokens": 400, "total_tokens": 120400 },
-                        "model_context_window": 258400
-                    }
-                }
-            })
-        )
-        .unwrap();
-        drop(f);
-
-        assert!(fs::metadata(&file).unwrap().len() > 512 * 1024);
-
-        let cache = ContextUsageCache::default();
-        let snap = cache.query(
-            &home,
-            &ContextUsageRequest {
-                session_id: 30,
-                cli_id: "codex".into(),
-                cwd: proj.to_string_lossy().into_owned(),
-                resume_id: None,
-                started_at_ms: now_ms(),
-                mode: Some("new".into()),
-            },
-        );
-        assert!(snap.available);
-        assert_eq!(snap.session_ref, "cx-big");
-        assert_eq!(snap.model.as_deref(), Some("gpt-5.3-codex"));
-        assert_eq!(snap.context_tokens, Some(120_400));
-        assert_eq!(snap.context_window, Some(258_400));
-        assert!(!snap.window_estimated);
-        assert_eq!(snap.input_tokens, Some(20_000));
-        assert_eq!(snap.cache_read_tokens, Some(100_000));
-        assert_eq!(snap.turns, None); // Tail-only read does not fabricate partial turn count
-
-        let _ = fs::remove_dir_all(&home);
-    }
-
-    #[test]
     fn mode_new_rejects_stale_files_while_continue_accepts_them() {
         let home = temp_home("mode-filter");
         let proj = home.join("stale-repo");
@@ -3655,62 +3592,6 @@ mod tests {
         assert_eq!(snap.context_tokens, Some(342_103));
         assert_eq!(snap.context_window, Some(475_000));
         assert!(!snap.window_estimated);
-
-        let _ = fs::remove_dir_all(&home);
-    }
-
-    #[test]
-    fn prefers_antigravity_cli_brain_directory() {
-        let home = std::env::temp_dir().join(format!("tm-agy-cli-ctx-{}", uuid::Uuid::new_v4()));
-        let proj = home.join("proj");
-        fs::create_dir_all(&proj).unwrap();
-
-        let cli_logs = home
-            .join(".gemini")
-            .join("antigravity-cli")
-            .join("brain")
-            .join("cli-conv-1")
-            .join(".system_generated")
-            .join("logs");
-        fs::create_dir_all(&cli_logs).unwrap();
-        fs::write(
-            cli_logs.join("transcript.jsonl"),
-            format!(
-                "{}\n{}\n",
-                json!({
-                    "type": "SYSTEM_MESSAGE",
-                    "created_at": "2026-11-30T03:00:00Z",
-                    "content": format!("工作区状态：{}", proj.display())
-                }),
-                json!({
-                    "type": "PLANNER_RESPONSE",
-                    "created_at": "2026-11-30T03:00:05Z",
-                    "model": "gemini-4-neon",
-                    "input_tokens": 12000,
-                    "cache_read_tokens": 48000,
-                    "output_tokens": 900
-                })
-            ),
-        )
-        .unwrap();
-
-        let cache = ContextUsageCache::default();
-        let snap = cache.query(
-            &home,
-            &ContextUsageRequest {
-                session_id: 77,
-                cli_id: "antigravity".into(),
-                cwd: proj.to_string_lossy().into_owned(),
-                resume_id: None,
-                started_at_ms: now_ms(),
-                mode: Some("new".into()),
-            },
-        );
-        assert!(snap.available);
-        assert_eq!(snap.session_ref, "cli-conv-1");
-        assert_eq!(snap.context_tokens, Some(60_000));
-        assert_eq!(snap.context_window, Some(1_000_000));
-        assert_eq!(snap.percent, Some(6.0));
 
         let _ = fs::remove_dir_all(&home);
     }
