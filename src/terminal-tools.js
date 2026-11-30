@@ -1321,9 +1321,38 @@ const bindTerminalLinks = (() => {
   return bind;
 })();
 
+function bindTerminalScrollbar(session) {
+  const { pane, terminal } = session;
+  const viewport = pane.querySelector('.xterm-viewport');
+  let scrollTimer = null;
+
+  const revealScrolling = () => {
+    if (session.disposed) return;
+    pane.classList.add('is-scrolling');
+    clearTimeout(scrollTimer);
+    scrollTimer = setTimeout(() => {
+      pane.classList.remove('is-scrolling');
+    }, 900);
+  };
+
+  viewport?.addEventListener('scroll', revealScrolling, { passive: true });
+  terminal.onScroll(revealScrolling);
+
+  pane.addEventListener('pointermove', (event) => {
+    const rect = pane.getBoundingClientRect();
+    const nearEdge = rect.right - event.clientX <= 28;
+    pane.classList.toggle('is-near-scrollbar', nearEdge);
+  }, { passive: true });
+
+  pane.addEventListener('pointerleave', () => {
+    pane.classList.remove('is-near-scrollbar');
+  });
+}
+
 function bindTerminalTools(session) {
   const { pane, terminal } = session;
   bindTerminalLinks(session);
+  bindTerminalScrollbar(session);
   terminal.onSelectionChange(() => {
     if (active === session) {
       const hasSel = terminal.hasSelection();

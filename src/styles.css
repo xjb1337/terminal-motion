@@ -241,64 +241,205 @@ summary:focus-visible {
 }
 button:disabled { cursor: default; opacity: 0.42; }
 
-/* Unified scrollbar styling across all scrollable views & dialogs */
+/* Unified overlay-style pill scrollbars across all scrollable views & dialogs */
 .project-tree,
 .launchpad,
-.settings-view,
+.settings-content,
+.reader-scroll,
 .work-dialog,
 .session-list,
 .palette-list,
 .popover-body,
 .usage-popover,
-#reader-text,
+.collab-task-body,
+.collab-inspect-panel,
 #paste-draft {
-  --scrollbar-track: transparent;
-  scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
-  scrollbar-width: thin;
+  --sb-thumb: rgba(210, 224, 248, 0.14);
+  --sb-thumb-hover: rgba(210, 224, 248, 0.34);
+  --sb-thumb-active: rgba(210, 224, 248, 0.52);
 }
-@supports not (scrollbar-color: auto) {
-  .project-tree,
-  .launchpad,
-  .settings-view,
-  .work-dialog,
-  .session-list,
-  .palette-list,
-  .popover-body,
-  .usage-popover {
-    scrollbar-width: auto;
-  }
-  .project-tree::-webkit-scrollbar,
-  .launchpad::-webkit-scrollbar,
-  .settings-view::-webkit-scrollbar,
-  .work-dialog::-webkit-scrollbar,
-  .session-list::-webkit-scrollbar,
-  .palette-list::-webkit-scrollbar,
-  .popover-body::-webkit-scrollbar,
-  .usage-popover::-webkit-scrollbar {
-    width: 7px;
-    height: 7px;
-  }
-  .project-tree::-webkit-scrollbar-thumb,
-  .launchpad::-webkit-scrollbar-thumb,
-  .settings-view::-webkit-scrollbar-thumb,
-  .work-dialog::-webkit-scrollbar-thumb,
-  .session-list::-webkit-scrollbar-thumb,
-  .palette-list::-webkit-scrollbar-thumb,
-  .popover-body::-webkit-scrollbar-thumb,
-  .usage-popover::-webkit-scrollbar-thumb {
-    background: var(--scrollbar-thumb);
-    border-radius: 4px;
-  }
-  .project-tree::-webkit-scrollbar-track,
-  .launchpad::-webkit-scrollbar-track,
-  .settings-view::-webkit-scrollbar-track,
-  .work-dialog::-webkit-scrollbar-track,
-  .session-list::-webkit-scrollbar-track,
-  .palette-list::-webkit-scrollbar-track,
-  .popover-body::-webkit-scrollbar-track,
-  .usage-popover::-webkit-scrollbar-track {
-    background: transparent;
-  }
+:root[data-theme-mode='light'] .project-tree,
+:root[data-theme-mode='light'] .launchpad,
+:root[data-theme-mode='light'] .settings-content,
+:root[data-theme-mode='light'] .reader-scroll,
+:root[data-theme-mode='light'] .work-dialog,
+:root[data-theme-mode='light'] .session-list,
+:root[data-theme-mode='light'] .palette-list,
+:root[data-theme-mode='light'] .popover-body,
+:root[data-theme-mode='light'] .usage-popover,
+:root[data-theme-mode='light'] .collab-task-body,
+:root[data-theme-mode='light'] .collab-inspect-panel,
+:root[data-theme-mode='light'] #paste-draft {
+  --sb-thumb: rgba(26, 38, 64, 0.14);
+  --sb-thumb-hover: rgba(26, 38, 64, 0.3);
+  --sb-thumb-active: rgba(26, 38, 64, 0.46);
+}
+
+.project-tree::-webkit-scrollbar,
+.launchpad::-webkit-scrollbar,
+.settings-content::-webkit-scrollbar,
+.reader-scroll::-webkit-scrollbar,
+.work-dialog::-webkit-scrollbar,
+.session-list::-webkit-scrollbar,
+.palette-list::-webkit-scrollbar,
+.popover-body::-webkit-scrollbar,
+.usage-popover::-webkit-scrollbar,
+.collab-task-body::-webkit-scrollbar,
+.collab-inspect-panel::-webkit-scrollbar,
+#paste-draft::-webkit-scrollbar {
+  width: 9px;
+  height: 9px;
+  background: transparent;
+}
+.project-tree::-webkit-scrollbar-button,
+.launchpad::-webkit-scrollbar-button,
+.settings-content::-webkit-scrollbar-button,
+.reader-scroll::-webkit-scrollbar-button,
+.work-dialog::-webkit-scrollbar-button,
+.session-list::-webkit-scrollbar-button,
+.palette-list::-webkit-scrollbar-button,
+.popover-body::-webkit-scrollbar-button,
+.usage-popover::-webkit-scrollbar-button,
+.collab-task-body::-webkit-scrollbar-button,
+.collab-inspect-panel::-webkit-scrollbar-button,
+#paste-draft::-webkit-scrollbar-button {
+  display: none;
+  width: 0;
+  height: 0;
+}
+.project-tree::-webkit-scrollbar-track,
+.launchpad::-webkit-scrollbar-track,
+.settings-content::-webkit-scrollbar-track,
+.reader-scroll::-webkit-scrollbar-track,
+.work-dialog::-webkit-scrollbar-track,
+.session-list::-webkit-scrollbar-track,
+.palette-list::-webkit-scrollbar-track,
+.popover-body::-webkit-scrollbar-track,
+.usage-popover::-webkit-scrollbar-track,
+.collab-task-body::-webkit-scrollbar-track,
+.collab-inspect-panel::-webkit-scrollbar-track,
+#paste-draft::-webkit-scrollbar-track,
+.project-tree::-webkit-scrollbar-corner,
+.launchpad::-webkit-scrollbar-corner,
+.settings-content::-webkit-scrollbar-corner,
+.reader-scroll::-webkit-scrollbar-corner,
+.work-dialog::-webkit-scrollbar-corner,
+.session-list::-webkit-scrollbar-corner,
+.palette-list::-webkit-scrollbar-corner,
+.popover-body::-webkit-scrollbar-corner,
+.usage-popover::-webkit-scrollbar-corner,
+.collab-task-body::-webkit-scrollbar-corner,
+.collab-inspect-panel::-webkit-scrollbar-corner,
+#paste-draft::-webkit-scrollbar-corner {
+  background: transparent;
+}
+.project-tree::-webkit-scrollbar-thumb,
+.launchpad::-webkit-scrollbar-thumb,
+.settings-content::-webkit-scrollbar-thumb,
+.reader-scroll::-webkit-scrollbar-thumb,
+.work-dialog::-webkit-scrollbar-thumb,
+.session-list::-webkit-scrollbar-thumb,
+.palette-list::-webkit-scrollbar-thumb,
+.popover-body::-webkit-scrollbar-thumb,
+.usage-popover::-webkit-scrollbar-thumb,
+.collab-task-body::-webkit-scrollbar-thumb,
+.collab-inspect-panel::-webkit-scrollbar-thumb,
+#paste-draft::-webkit-scrollbar-thumb {
+  background-color: transparent;
+  border: 2.5px solid transparent;
+  border-radius: 999px;
+  background-clip: content-box;
+  min-height: 26px;
+}
+.project-tree:hover::-webkit-scrollbar-thumb,
+.launchpad:hover::-webkit-scrollbar-thumb,
+.settings-content:hover::-webkit-scrollbar-thumb,
+.reader-scroll:hover::-webkit-scrollbar-thumb,
+.work-dialog:hover::-webkit-scrollbar-thumb,
+.session-list:hover::-webkit-scrollbar-thumb,
+.palette-list:hover::-webkit-scrollbar-thumb,
+.popover-body:hover::-webkit-scrollbar-thumb,
+.usage-popover:hover::-webkit-scrollbar-thumb,
+.collab-task-body:hover::-webkit-scrollbar-thumb,
+.collab-inspect-panel:hover::-webkit-scrollbar-thumb,
+#paste-draft:hover::-webkit-scrollbar-thumb {
+  background-color: var(--sb-thumb);
+}
+.project-tree::-webkit-scrollbar-thumb:hover,
+.launchpad::-webkit-scrollbar-thumb:hover,
+.settings-content::-webkit-scrollbar-thumb:hover,
+.reader-scroll::-webkit-scrollbar-thumb:hover,
+.work-dialog::-webkit-scrollbar-thumb:hover,
+.session-list::-webkit-scrollbar-thumb:hover,
+.palette-list::-webkit-scrollbar-thumb:hover,
+.popover-body::-webkit-scrollbar-thumb:hover,
+.usage-popover::-webkit-scrollbar-thumb:hover,
+.collab-task-body::-webkit-scrollbar-thumb:hover,
+.collab-inspect-panel::-webkit-scrollbar-thumb:hover,
+#paste-draft::-webkit-scrollbar-thumb:hover {
+  background-color: var(--sb-thumb-hover);
+  border-width: 2px;
+}
+.project-tree::-webkit-scrollbar-thumb:active,
+.launchpad::-webkit-scrollbar-thumb:active,
+.settings-content::-webkit-scrollbar-thumb:active,
+.reader-scroll::-webkit-scrollbar-thumb:active,
+.work-dialog::-webkit-scrollbar-thumb:active,
+.session-list::-webkit-scrollbar-thumb:active,
+.palette-list::-webkit-scrollbar-thumb:active,
+.popover-body::-webkit-scrollbar-thumb:active,
+.usage-popover::-webkit-scrollbar-thumb:active,
+.collab-task-body::-webkit-scrollbar-thumb:active,
+.collab-inspect-panel::-webkit-scrollbar-thumb:active,
+#paste-draft::-webkit-scrollbar-thumb:active {
+  background-color: var(--sb-thumb-active);
+  border-width: 2px;
+}
+
+/* Terminal (.xterm-viewport) Auto-Fade Floating Pill Scrollbar */
+.xterm .xterm-viewport {
+  overflow-y: auto !important;
+  --term-sb-thumb: rgba(210, 224, 248, 0.28);
+  --term-sb-thumb-hover: rgba(210, 224, 248, 0.48);
+  --term-sb-thumb-active: rgba(210, 224, 248, 0.66);
+}
+:root[data-theme-mode='light'] .xterm .xterm-viewport {
+  --term-sb-thumb: rgba(26, 38, 64, 0.24);
+  --term-sb-thumb-hover: rgba(26, 38, 64, 0.42);
+  --term-sb-thumb-active: rgba(26, 38, 64, 0.58);
+}
+.xterm .xterm-viewport::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+  background: transparent;
+}
+.xterm .xterm-viewport::-webkit-scrollbar-button {
+  display: none;
+  width: 0;
+  height: 0;
+}
+.xterm .xterm-viewport::-webkit-scrollbar-track,
+.xterm .xterm-viewport::-webkit-scrollbar-corner {
+  background: transparent;
+}
+.xterm .xterm-viewport::-webkit-scrollbar-thumb {
+  background-color: transparent;
+  border: 3px solid transparent;
+  border-radius: 999px;
+  background-clip: content-box;
+  min-height: 28px;
+}
+.terminal-pane.is-scrolling .xterm .xterm-viewport::-webkit-scrollbar-thumb,
+.terminal-pane.is-near-scrollbar .xterm .xterm-viewport::-webkit-scrollbar-thumb {
+  background-color: var(--term-sb-thumb);
+}
+.xterm .xterm-viewport::-webkit-scrollbar-thumb:hover {
+  background-color: var(--term-sb-thumb-hover);
+  border-width: 2px;
+}
+.xterm .xterm-viewport::-webkit-scrollbar-thumb:active {
+  background-color: var(--term-sb-thumb-active);
+  border-width: 2px;
 }
 
 .mono { font-family: var(--mono); }
