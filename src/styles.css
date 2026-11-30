@@ -1329,7 +1329,7 @@ button:disabled { cursor: default; opacity: 0.42; }
 .usage-dock-host[hidden] {
   display: none;
 }
-:root[data-material='glass'] .usage-dock-host {
+:root:not([data-material='solid']) .usage-dock-host {
   background: color-mix(in srgb, var(--surface-1) 76%, transparent);
   backdrop-filter: blur(16px);
 }
@@ -1920,10 +1920,11 @@ h1 { margin: 0; font-size: 24px; line-height: 1.2; letter-spacing: -0.025em; fon
 }
 .settings-segmented { min-width: 190px; }
 .settings-segmented button,
-.segmented.full button { flex: 1; }
+.segmented.full button { flex: 1 0 auto; }
 .segmented button {
-  min-height: 24px;
-  padding: 0 8px;
+  min-height: 26px;
+  padding: 0 11px;
+  white-space: nowrap;
   background: transparent;
   border: 1px solid transparent;
   border-radius: var(--radius-xs);
@@ -2830,7 +2831,7 @@ h1 { margin: 0; font-size: 24px; line-height: 1.2; letter-spacing: -0.025em; fon
   position: relative;
 }
 @media (prefers-reduced-motion: no-preference) {
-  :root[data-material='glass'] .glass-sheen::before {
+  :root:not([data-material='solid']) .glass-sheen::before {
     content: '';
     position: absolute;
     inset: 0;
@@ -2846,7 +2847,7 @@ h1 { margin: 0; font-size: 24px; line-height: 1.2; letter-spacing: -0.025em; fon
     );
     transition: opacity 220ms ease;
   }
-  :root[data-material='glass'] .glass-sheen:hover::before {
+  :root:not([data-material='solid']) .glass-sheen:hover::before {
     opacity: 1;
   }
 }
@@ -2941,8 +2942,8 @@ h1 { margin: 0; font-size: 24px; line-height: 1.2; letter-spacing: -0.025em; fon
     animation: card-stagger-in 260ms var(--ease-spring) backwards;
     animation-delay: calc(min(var(--card-index, 0), 8) * 28ms);
   }
-  :root[data-material='glass'] .usage-pill-fill::after,
-  :root[data-material='glass'] .usage-meter-fill::after {
+  :root:not([data-material='solid']) .usage-pill-fill::after,
+  :root:not([data-material='solid']) .usage-meter-fill::after {
     content: '';
     position: absolute;
     inset: 0;
