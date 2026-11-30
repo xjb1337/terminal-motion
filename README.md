@@ -4,16 +4,18 @@
 
 ## 核心能力
 
-- **零摩擦快速启动**：首页可新建 Git 项目、通过 HTTPS/SSH 地址克隆仓库或打开已有目录。选好项目后，点击已安装的 AI CLI（Antigravity、Pi、Codex、Claude Code 等）直接按上次偏好启动；点击配置图标或 `Shift+点击` 可在启动前调整 Git 分支、模型与推理强度。
-- **多 CLI 协同（Leader + Workers）**：顶部「协同」工作区采用左控台 + 右实时终端一体视图；支持快捷阵容预设与同一 CLI 多开，由 Leader 输出结构化计划、经用户确认微调后并行派发 Workers（Git 仓库默认自动创建独立 Worktree 隔离，只读角色复用主目录）；支持逐个审阅报告与代码 Diff、一键打回返工、Squash 合并（冲突自动交由 Leader 终端解决）及任务完成后清理 Worktree。
-- **单源版本号与发版打包**：应用版本号由 Cargo/Tauri 单源同步至标题栏、设置页「关于」区域与打包产物（`TerminalMotion-v{version}-Windows-x64.zip` + `.sha256`），打包时自动校验三处版本文件一致。
-- **Agent 状态感知与桌面通知**：实时追踪会话的运行中、需关注（BEL / OSC 9 / 99 / 777）、待输入、完成与异常状态；当非当前标签或未聚焦窗口进入需关注/待输入/结束状态时发送 Windows 桌面通知，点击可切回对应会话。
-- **双模式主题与外观**：内置 Linear 风格暗色主题（Graphite、Tokyo Night、Catppuccin、Nord）与 Cursor 风格浅色主题（Cursor Paper），支持跟随系统切换并同步窗口主题；可自定义等宽/中文字体栈、字号与行高，设置页提供实时终端渲染预览。
-- **项目侧栏与工作台设置**：支持置顶与筛选项目、浏览与展开本机 Codex / Claude Code / Pi 历史记录续聊而不打断当前终端；集中查看项目 Skills、Plugins/Extensions、MCP 配置及 CLI 本机/最新版本，内置终端一键安装与更新。
-- **终端安全快捷键与高频交互**：
+- **极简单层融合顶栏与顶/侧双模式标签**：移除双层终端头栏与底部状态栏，终端画布直抵窗口上下边缘；顶栏左侧支持侧栏折叠，中间直接展示胶囊式会话标签（带 Claude / Codex / Pi / Antigravity / Shell 品牌图标、轻量 Shell 简写与运行三点脉冲 / 待关注亮蓝点动效），右侧收纳紧凑上下文用量胶囊、沉浸阅读、搜索、清屏、命令面板与协同/启动台/设置图标入口；支持一键在「顶部标签」与 Pebrel 风格「侧边胶囊 `TABS`」布局间切换。
+- **全窗亚克力通透毛玻璃与双模式主题**：Windows 11 原生支持「亚克力通透（Acrylic，不支持时自动回退 Mica）/ Mica 轻玻璃 / 经典纯色」三档窗口材质，终端画布支持透明底色与背景不透明度滑块（45%–100%）；内置 **Nebula Dark / Nebula Light**、Graphite、Tokyo Night、Catppuccin、Nord 与 Paper 七套明暗主题及跟随系统切换，并搭配自动淡出悬浮细胶囊滚动条。
+- **平滑光标与精致设置页**：支持 90ms 平滑光标（小步缓动、大跨度与滚屏瞬移定位）、方块/竖线/下划线形状与闪烁开关；设置页采用左侧分类导航 + 强调竖条分组卡片，支持自定义等宽/中文字体栈、字号、行高与实时终端渲染预览。
+- **离线沉浸式富文本阅读器**：终端内全视图切换阅读，零外部依赖、严格遵守离线 CSP；内置安全 DOM Markdown 渲染（标题、列表、任务项、引用、GFM 表格）、多语言代码块高亮与一键复制、以及 LaTeX → 浏览器原生 MathML 数学公式排版；支持「阅读选区」与一键「阅读最近输出」（AI CLI 优先无损读取原始对话日志，Shell 兜底清洗终端缓冲区），阅读期间后台待审批或收到新输出时顶部温和提醒而不抢焦点。
+- **项目对话内容概括与悬停预览**：Rust 端对 Codex / Claude Code / Pi / Antigravity 历史日志采用双端定界扫描，自动剥离斜杠命令与无意义开场、清洗 Markdown 噪声，在侧栏以双行卡片展示起始需求与最新进展；活跃 AI 会话自动同步摘要，侧栏筛选与命令面板支持按概括全文检索；鼠标悬停浮出玻璃预览卡，支持直接恢复对话或免启动 CLI 直读最近完整回答。
+- **零摩擦快速启动与多 CLI 协同（Leader + Workers）**：首页支持新建 Git 项目、HTTPS/SSH 克隆仓库或打开已有目录；点击已安装 AI CLI 直接按偏好启动，或 `Shift+点击` / 配置按钮调整 Git 分支、模型与推理强度；「协同」工作区提供左控台 + 右实时终端一体视图，支持快捷阵容预设、Leader 计划拆解、独立 Git Worktree 并行派发、报告与代码 Diff 审阅、打回返工、Squash 合并（冲突交由 Leader 终端处理）与 Worktree 清理。
+- **单源版本号与发版打包**：应用版本号由 Cargo/Tauri 单源同步至设置页「关于」与打包产物（`TerminalMotion-v{version}-Windows-x64.zip` + `.sha256`），打包时自动校验三处版本文件一致。
+- **Agent 状态感知、上下文监控与高频快捷键**：
+  - 实时追踪运行中、需关注（BEL / OSC 9 / 99 / 777）、待输入、完成与异常状态并发送 Windows 桌面通知；顶栏紧凑胶囊实时展示 Token 占用、缓存命中率、输出速度、限额进度与右侧固定面板；
   - 自动探测 PowerShell 7 (`pwsh`)、Windows PowerShell、Command Prompt 与 Git Bash；
-  - 终端聚焦时将 `Ctrl+W`、`Ctrl+K`、`Ctrl+F`、`Ctrl+B`、`Ctrl+T` 完整透传给 PTY；工作台快捷键采用 `Ctrl+Shift+T`（新建标签）、`Ctrl+Shift+W`（关闭标签，运行中默认二次确认）、`Ctrl+Shift+F`（支持大小写/正则的终端搜索）、`Ctrl+Shift+K` / `Ctrl+Shift+P`（全局命令面板）、`Ctrl+Shift+B`（切换侧栏）、`Ctrl+1..9` / `Ctrl+Tab`（切换标签）、`Ctrl+,`（打开设置）及 `Ctrl+=` / `-` / `0`（缩放字号）；
-  - 统一终端右键菜单（复制、粘贴、阅读选区、搜索、清屏、新建标签）；支持括号粘贴模式下的大文本直贴与非括号模式编辑框校验；截图粘贴与文件拖放自动插入带引号的本地路径并在会话结束后清理临时图片。
+  - 终端聚焦时完整透传 `Ctrl+W`、`Ctrl+K`、`Ctrl+F`、`Ctrl+B`、`Ctrl+T` 给 PTY；工作台快捷键采用 `Ctrl+Shift+T`（新建标签）、`Ctrl+Shift+W`（关闭标签）、`Ctrl+Shift+F`（终端搜索）、`Ctrl+Shift+K` / `Ctrl+Shift+P`（全局命令面板）、`Ctrl+Shift+B`（切换侧栏）、`Ctrl+1..9` / `Ctrl+Tab`（切换标签）、`Ctrl+,`（设置）及 `Ctrl+=` / `-` / `0`（缩放字号）；
+  - 统一终端右键菜单（复制、粘贴、阅读选区、阅读最近输出、搜索、清屏、新建标签）；支持安全多行粘贴校验、截图粘贴与文件拖放路径自动引号插入。
 
 ## 开发与打包
 
@@ -36,12 +38,14 @@ npm run package
 ## 目录结构
 
 - **Rust / Tauri 后端（`src-tauri/src/`）**：
-  - `lib.rs` / `main.rs`：Tauri 命令注册、窗口生命周期、主题与通知桥接
+  - `lib.rs` / `main.rs`：Tauri 命令注册、窗口生命周期、主题/材质与通知桥接
   - `conpty.rs` / `pty.rs`：Windows ConPTY 会话、Job Object 进程树回收与流控
-  - `cli_catalog.rs` / `history.rs` / `workspace.rs` / `resources.rs`：CLI 探测与版本检查、历史扫描、Git 工作区操作与项目资源发现
-  - `env.rs` / `clipboard.rs` / `window_state.rs`：Windows 注册表 PATH 展开、剪贴板图片处理与窗口状态持久化
+  - `cli_catalog.rs` / `history.rs` / `handoff.rs` / `context_usage.rs`：CLI 探测、双端定界历史扫描与对话摘要、无损最近回答读取、跨 CLI 接力与实时上下文统计
+  - `collab.rs` / `workspace.rs` / `resources.rs`：多 CLI 协同调度与 Worktree 管理、Git 工作区操作与项目资源发现
+  - `env.rs` / `clipboard.rs` / `window_state.rs`：Windows PATH 展开、剪贴板图片处理、Acrylic/Mica 窗口材质与窗口状态持久化
 - **前端界面（`src/`）**：
   - `tauri-bridge.js`：前端 `window.motion` IPC 桥接层
-  - `index.html` / `styles.css` / `terminal-themes.js`：工作台布局、设计令牌与明暗主题定义
-  - `renderer.js` / `workspace-ui.js` / `terminal-tools.js` / `terminal-search.js` / `command-palette.js`：会话状态、快捷键、搜索、粘贴与命令面板交互
+  - `index.html` / `styles.css` / `terminal-themes.js`：单层融合顶栏、双模式标签布局、亚克力通透设计令牌与明暗主题定义
+  - `answer-reader.js` / `smooth-cursor.js`：离线 Markdown / 代码高亮 / MathML 公式渲染引擎与 90ms 平滑光标覆盖层
+  - `renderer.js` / `workspace-ui.js` / `terminal-tools.js` / `terminal-search.js` / `command-palette.js` / `context-usage.js` / `collab-ui.js`：会话管理、悬停预览卡、阅读器控制、搜索、粘贴、命令面板、用量监控与协同交互
   - `vendor/xterm/` & `fonts/`：内置 xterm.js 渲染器与字体资源

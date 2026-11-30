@@ -1,6 +1,6 @@
 [package]
 name = "terminal-motion"
-version = "0.4.0"
+version = "0.5.0"
 description = "Windows AI CLI launchpad and project conversation terminal workspace"
 edition = "2024"
 
