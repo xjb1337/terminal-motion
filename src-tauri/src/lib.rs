@@ -315,9 +315,6 @@ struct ThemePayload {
     #[serde(default)]
     bg: Option<String>,
     #[serde(default)]
-    #[allow(dead_code)]
-    symbol_color: Option<String>,
-    #[serde(default)]
     material: Option<String>,
 }
 

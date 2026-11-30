@@ -163,20 +163,6 @@ pub fn cleanup_stale_image_dirs(max_age: Duration) {
     }
 }
 
-pub fn read_clipboard_for_session(
-    image_directory: &mut Option<PathBuf>,
-    image_bytes: &mut usize,
-) -> Value {
-    match read_clipboard_unlocked() {
-        ClipboardContent::Text(text) => json!({ "text": text }),
-        ClipboardContent::Error(error) => json!({ "error": error }),
-        ClipboardContent::Png(png) => match save_session_png(image_directory, image_bytes, &png) {
-            Ok(path) => json!({ "imagePath": path }),
-            Err(error) => json!({ "error": error }),
-        },
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
