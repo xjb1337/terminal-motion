@@ -18,6 +18,7 @@
   <script defer src="workspace-ui.js"></script>
   <script defer src="terminal-tools.js"></script>
   <script defer src="context-usage.js"></script>
+  <script defer src="collab-ui.js"></script>
   <script defer src="renderer.js"></script>
 </head>
 <body>
@@ -32,9 +33,11 @@
       <div class="brand">
         <span class="brand-icon" aria-hidden="true">›_</span>
         <span class="brand-name">Terminal Motion</span>
+        <span id="brand-version" class="brand-version mono" hidden></span>
       </div>
       <nav class="views" aria-label="工作区">
         <button type="button" id="terminal-view" aria-pressed="true">终端<span id="session-count" class="count-pill" aria-hidden="true" hidden></span></button>
+        <button type="button" id="collab-view" aria-pressed="false">协同<span id="collab-count" class="count-pill" aria-hidden="true" hidden></span></button>
         <button type="button" id="launchpad-view" aria-pressed="false">启动台<span id="cli-count" class="count-pill muted" aria-hidden="true" hidden></span></button>
         <button type="button" id="workspace-settings" aria-pressed="false">设置</button>
       </nav>
@@ -226,6 +229,104 @@
       </footer>
     </main>
 
+    <main id="collab-workspace" class="collab-view" aria-label="多 CLI 协同工作区" hidden>
+      <section class="collab-console" aria-label="协同任务控制台">
+        <header class="collab-console-bar">
+          <div class="collab-select-wrap">
+            <label class="visually-hidden" for="collab-task-select">选择协同任务</label>
+            <select id="collab-task-select" class="collab-task-select"></select>
+          </div>
+          <div class="collab-bar-actions">
+            <button type="button" id="collab-sync-btn" class="icon-btn compact" aria-label="同步协同状态" title="同步计划与报告">
+              <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M13 8a5 5 0 1 1-1.35-3.42"/>
+                <path d="M13 3v2.5h-2.5"/>
+              </svg>
+            </button>
+            <button type="button" id="collab-delete-btn" class="icon-btn compact" aria-label="删除当前任务" title="删除任务" hidden>
+              <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M3 4.5h10M5.5 4.5V3h5v1.5M4.5 4.5l.7 8.5h5.6l.7-8.5"/>
+              </svg>
+            </button>
+            <button type="button" id="collab-new-btn" class="button primary compact">新建协同</button>
+          </div>
+        </header>
+
+        <div id="collab-empty" class="collab-empty">
+          <div class="collab-empty-card glass-sheen">
+            <h2>多 CLI 协同</h2>
+            <p class="collab-empty-sub">由 1 个主控 CLI 拆解计划，多个 Worker CLI 分工并行，独立 Worktree 审阅与 Squash 合入。</p>
+            <div class="collab-preset-grid" id="collab-empty-presets"></div>
+            <button type="button" id="collab-empty-create" class="button primary">创建自定义协同任务</button>
+          </div>
+        </div>
+
+        <div id="collab-task-body" class="collab-task-body" hidden>
+          <div class="collab-task-header">
+            <div class="collab-task-title-row">
+              <h1 id="collab-task-title" class="collab-task-title"></h1>
+              <span id="collab-isolation-pill" class="collab-pill"></span>
+            </div>
+            <div class="collab-task-meta">
+              <span id="collab-task-project" class="mono"></span>
+              <span id="collab-task-branch" class="branch-badge" hidden></span>
+            </div>
+            <ol id="collab-stepper" class="collab-stepper" aria-label="协同阶段"></ol>
+          </div>
+
+          <div id="collab-conflict-banner" class="collab-conflict-banner" role="alert" hidden>
+            <div class="collab-conflict-text">
+              <strong>合并存在冲突</strong>
+              <span id="collab-conflict-files" class="mono"></span>
+            </div>
+            <div class="collab-conflict-actions">
+              <button type="button" id="collab-resolve-conflict-btn" class="button primary mini">交给 Leader 解决</button>
+              <button type="button" id="collab-abort-merge-btn" class="button secondary mini">中止合并</button>
+            </div>
+          </div>
+
+          <section class="collab-section">
+            <div class="collab-section-head">
+              <h2>协同成员</h2>
+              <span id="collab-progress-pill" class="collab-muted mono"></span>
+            </div>
+            <div id="collab-roster" class="collab-roster"></div>
+          </section>
+
+          <section id="collab-stage-panel" class="collab-section collab-stage-panel"></section>
+        </div>
+      </section>
+
+      <section class="collab-terminal-panel" aria-label="成员实时终端">
+        <header class="collab-term-bar">
+          <div class="collab-term-identity">
+            <span id="collab-term-mark" class="collab-term-mark mono" aria-hidden="true"></span>
+            <strong id="collab-term-name">未选择成员</strong>
+            <span id="collab-term-state" class="collab-status-pill" hidden></span>
+            <span id="collab-term-cwd" class="collab-term-cwd mono"></span>
+          </div>
+          <div class="collab-term-actions">
+            <button type="button" id="collab-term-launch" class="button primary mini" hidden>启动终端</button>
+            <button type="button" id="collab-term-popout" class="button ghost mini" hidden>在终端页打开</button>
+            <button type="button" id="collab-term-clear" class="icon-btn mini" aria-label="清空当前终端" title="清空屏幕" hidden>
+              <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M3 4.5h10M5.5 4.5V3h5v1.5M4.5 4.5l.7 8.5h5.6l.7-8.5"/>
+              </svg>
+            </button>
+          </div>
+        </header>
+        <div class="collab-term-stage">
+          <div id="collab-terminal-host" class="collab-terminal-host"></div>
+          <div id="collab-terminal-empty" class="collab-terminal-empty">
+            <div class="collab-terminal-empty-inner">
+              <p id="collab-terminal-empty-msg">选择左侧协同成员即可直接查看与接管其终端。</p>
+              <button type="button" id="collab-terminal-empty-btn" class="button primary" hidden>启动该成员终端</button>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
     <main id="launchpad" class="launchpad" hidden>
       <div class="launchpad-content">
         <header class="launchpad-header">
@@ -335,6 +436,14 @@
           <div id="resource-list"></div>
           <p id="resource-native" hidden></p>
           <div id="resource-commands" class="command-links"></div>
+        </section>
+
+        <section class="settings-section glass-sheen">
+          <div class="settings-section-head">
+            <h2>关于 Terminal Motion</h2>
+            <span id="settings-app-version" class="about-version-pill mono">v--</span>
+          </div>
+          <p id="settings-app-meta" class="about-meta"></p>
         </section>
       </div>
     </main>
@@ -524,6 +633,102 @@
       <button type="button" id="confirm-close-cancel" class="button secondary" data-close>取消</button>
       <button type="button" id="confirm-close-submit" class="button danger">关闭会话</button>
     </footer>
+  </dialog>
+
+  <dialog id="collab-create-dialog" class="work-dialog collab-dialog" aria-labelledby="collab-create-title">
+    <form id="collab-create-form">
+      <header class="collab-dialog-head">
+        <h1 id="collab-create-title">新建多 CLI 协同任务</h1>
+        <div id="collab-dialog-presets" class="collab-preset-pills" role="group" aria-label="快捷阵容预设"></div>
+      </header>
+      <div class="collab-form-grid">
+        <div class="collab-field">
+          <label for="collab-input-title">任务标题</label>
+          <input id="collab-input-title" type="text" required maxlength="80" placeholder="例如：实现全局搜索与快捷键支持" autocomplete="off" autofocus>
+        </div>
+        <div class="collab-field">
+          <label for="collab-input-isolation">代码隔离方式</label>
+          <select id="collab-input-isolation">
+            <option value="worktree">Git Worktree 隔离（推荐）</option>
+            <option value="shared">共享工作目录（按文件边界分工）</option>
+          </select>
+        </div>
+      </div>
+      <div class="collab-field">
+        <label for="collab-input-project-btn">目标项目目录</label>
+        <div class="collab-project-row">
+          <span id="collab-input-project-path" class="work-path mono"></span>
+          <button type="button" id="collab-input-project-btn" class="button secondary mini">选择目录</button>
+        </div>
+      </div>
+      <div class="collab-field">
+        <label for="collab-input-goal">总任务目标与要求</label>
+        <textarea id="collab-input-goal" rows="4" required placeholder="描述目标、关键约束与验收标准，Leader 将据此拆分子任务…" spellcheck="false"></textarea>
+      </div>
+      <div class="collab-field">
+        <div class="collab-field-head">
+          <label for="collab-leader-cli">主控 Leader</label>
+        </div>
+        <div class="collab-member-row leader">
+          <input id="collab-leader-name" type="text" value="架构主控" maxlength="24" aria-label="Leader 角色名称">
+          <select id="collab-leader-cli" aria-label="Leader CLI"></select>
+          <input id="collab-leader-model" type="text" placeholder="模型（留空默认）" maxlength="128" autocomplete="off" spellcheck="false" aria-label="Leader 模型">
+        </div>
+      </div>
+      <div class="collab-field">
+        <div class="collab-field-head">
+          <span>Workers 阵容</span>
+          <button type="button" id="collab-add-worker-btn" class="button secondary mini">+ 添加 Worker</button>
+        </div>
+        <div id="collab-worker-rows" class="collab-worker-rows"></div>
+      </div>
+      <p id="collab-create-error" class="form-feedback" role="status"></p>
+      <footer>
+        <button type="button" class="button secondary" data-close>取消</button>
+        <button type="submit" id="collab-create-submit" class="button primary">启动 Leader 规划</button>
+      </footer>
+    </form>
+  </dialog>
+
+  <dialog id="collab-inspect-dialog" class="work-dialog collab-inspect-dialog" closedby="any" aria-labelledby="collab-inspect-title">
+    <header class="collab-dialog-head">
+      <div>
+        <h1 id="collab-inspect-title">成员产出</h1>
+        <p id="collab-inspect-meta" class="work-path mono"></p>
+      </div>
+      <button type="button" class="button secondary mini" data-close>关闭</button>
+    </header>
+    <div class="collab-inspect-tabs" role="tablist" aria-label="查看内容">
+      <button type="button" id="collab-tab-report" class="collab-tab-btn" role="tab" aria-selected="true" aria-controls="collab-panel-report">交付报告</button>
+      <button type="button" id="collab-tab-diff" class="collab-tab-btn" role="tab" aria-selected="false" aria-controls="collab-panel-diff">代码变更 Diff</button>
+    </div>
+    <div id="collab-panel-report" class="collab-inspect-panel" role="tabpanel" aria-labelledby="collab-tab-report">
+      <pre id="collab-inspect-report" class="collab-report-pre"></pre>
+    </div>
+    <div id="collab-panel-diff" class="collab-inspect-panel" role="tabpanel" aria-labelledby="collab-tab-diff" hidden>
+      <div id="collab-inspect-files" class="collab-diff-files"></div>
+      <pre id="collab-inspect-diff" class="collab-diff-pre mono"></pre>
+    </div>
+    <footer>
+      <button type="button" id="collab-inspect-rework" class="button secondary">打回返工</button>
+      <button type="button" id="collab-inspect-merge" class="button primary" hidden>Squash 合并到主分支</button>
+    </footer>
+  </dialog>
+
+  <dialog id="collab-rework-dialog" class="work-dialog" aria-labelledby="collab-rework-title">
+    <form id="collab-rework-form">
+      <h1 id="collab-rework-title">打回返工</h1>
+      <p id="collab-rework-target" class="work-path"></p>
+      <div class="collab-field">
+        <label for="collab-rework-input">修改要求</label>
+        <textarea id="collab-rework-input" rows="5" required placeholder="说明需要修正的问题、补充的测试或接口调整…" spellcheck="false" autofocus></textarea>
+      </div>
+      <p id="collab-rework-error" class="form-feedback" role="status"></p>
+      <footer>
+        <button type="button" class="button secondary" data-close>取消</button>
+        <button type="submit" id="collab-rework-submit" class="button primary">发送给该 Worker</button>
+      </footer>
+    </form>
   </dialog>
 
   <!-- Native Modal Command Palette -->

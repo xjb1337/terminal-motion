@@ -5,6 +5,8 @@
 ## 核心能力
 
 - **零摩擦快速启动**：首页可新建 Git 项目、通过 HTTPS/SSH 地址克隆仓库或打开已有目录。选好项目后，点击已安装的 AI CLI（Antigravity、Pi、Codex、Claude Code 等）直接按上次偏好启动；点击配置图标或 `Shift+点击` 可在启动前调整 Git 分支、模型与推理强度。
+- **多 CLI 协同（Leader + Workers）**：顶部「协同」工作区采用左控台 + 右实时终端一体视图；支持快捷阵容预设与同一 CLI 多开，由 Leader 输出结构化计划、经用户确认微调后并行派发 Workers（Git 仓库默认自动创建独立 Worktree 隔离，只读角色复用主目录）；支持逐个审阅报告与代码 Diff、一键打回返工、Squash 合并（冲突自动交由 Leader 终端解决）及任务完成后清理 Worktree。
+- **单源版本号与发版打包**：应用版本号由 Cargo/Tauri 单源同步至标题栏、设置页「关于」区域与打包产物（`TerminalMotion-v{version}-Windows-x64.zip` + `.sha256`），打包时自动校验三处版本文件一致。
 - **Agent 状态感知与桌面通知**：实时追踪会话的运行中、需关注（BEL / OSC 9 / 99 / 777）、待输入、完成与异常状态；当非当前标签或未聚焦窗口进入需关注/待输入/结束状态时发送 Windows 桌面通知，点击可切回对应会话。
 - **双模式主题与外观**：内置 Linear 风格暗色主题（Graphite、Tokyo Night、Catppuccin、Nord）与 Cursor 风格浅色主题（Cursor Paper），支持跟随系统切换并同步窗口主题；可自定义等宽/中文字体栈、字号与行高，设置页提供实时终端渲染预览。
 - **项目侧栏与工作台设置**：支持置顶与筛选项目、浏览与展开本机 Codex / Claude Code / Pi 历史记录续聊而不打断当前终端；集中查看项目 Skills、Plugins/Extensions、MCP 配置及 CLI 本机/最新版本，内置终端一键安装与更新。

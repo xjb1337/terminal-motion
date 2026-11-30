@@ -4,7 +4,7 @@ const colorSchemePreference = matchMedia('(prefers-color-scheme: light)');
 
 const inputEventLimit = 65536;
 const outputAckWatermark = 32 * 1024;
-const maxSessions = 8;
+const maxSessions = 16;
 const minFontSize = 11;
 const maxFontSize = 22;
 const idleTurnDelayMs = 3500;
@@ -129,7 +129,7 @@ function saveTreeExpandState() {
 
 function saveOpenSessionsState() {
   try {
-    const list = Array.from(sessions.values()).filter((s) => !s.disposed && !s.operation);
+    const list = Array.from(sessions.values()).filter((s) => !s.disposed && !s.operation && !s.collab);
     const items = list.slice(0, maxSessions).map((s) => {
       const effectiveResumeId = s.resumeId || s.resolvedSessionRef || '';
       let mode = s.mode || 'new';
@@ -708,22 +708,28 @@ function setView(viewName) {
   const previousView = currentViewName;
   currentViewName = viewName;
   const isTerminal = viewName === 'terminal';
+  const isCollab = viewName === 'collab';
   $('terminal-view').setAttribute('aria-pressed', String(isTerminal));
+  $('collab-view')?.setAttribute('aria-pressed', String(isCollab));
   $('launchpad-view').setAttribute('aria-pressed', String(viewName === 'launchpad'));
   $('workspace-settings').setAttribute('aria-pressed', String(viewName === 'settings'));
   $('terminal').hidden = !isTerminal;
+  if ($('collab-workspace')) $('collab-workspace').hidden = !isCollab;
   $('launchpad').hidden = viewName !== 'launchpad';
   $('settings-view').hidden = viewName !== 'settings';
 
   const activeMain = isTerminal
     ? $('terminal')
-    : viewName === 'launchpad'
-      ? $('launchpad')
-      : $('settings-view');
-  if (previousView && previousView !== viewName) {
+    : isCollab
+      ? $('collab-workspace')
+      : viewName === 'launchpad'
+        ? $('launchpad')
+        : $('settings-view');
+  if (previousView && previousView !== viewName && activeMain) {
     triggerViewEnter(activeMain);
   }
 
+  window.collabUI?.onViewChanged(viewName);
   syncSlidingIndicator(document.querySelector('.views'));
   if (!isTerminal) {
     terminalSearch.close();
@@ -735,6 +741,10 @@ function setView(viewName) {
       syncSlidingIndicator($('line-height-list'), { immediate: true });
     }
   } else if (active) {
+    if (active.pane.parentElement !== $('terminals')) {
+      $('terminals').append(active.pane);
+    }
+    active.pane.hidden = false;
     active.fit.fit();
     active.terminal.focus();
   }
@@ -1648,6 +1658,7 @@ function syncSessionRowState(session) {
     }
   }
   if (session === active) updateStatusBar();
+  if (session.collab) window.collabUI?.onSessionStateChanged(session);
 }
 
 function setSessionAgentState(session, nextState) {
@@ -1823,7 +1834,12 @@ function selectSession(session) {
   const readBtn = $('read-selection');
   if (readBtn) readBtn.hidden = !session?.terminal.hasSelection();
   for (const current of sessions.values()) {
-    current.pane.hidden = current !== session;
+    if (currentViewName === 'terminal' && current.pane.parentElement !== $('terminals')) {
+      $('terminals').append(current.pane);
+    }
+    if (currentViewName === 'terminal') {
+      current.pane.hidden = current !== session;
+    }
     current.tab.setAttribute('aria-pressed', String(current === session));
   }
   $('terminal-empty').hidden = Boolean(session);
@@ -1832,7 +1848,7 @@ function selectSession(session) {
 
   if (session) {
     clearSessionUnread(session);
-    if (session.cwd && !session.operation) {
+    if (session.cwd && !session.operation && !session.collab) {
       activeProject = session.cwd;
       localStorage.setItem('motion-active-project', session.cwd);
       expandedProjects.add(normalizeKey(session.cwd));
@@ -2108,7 +2124,8 @@ function removeSession(session) {
     : active;
   selectSession(nextActive);
   if (session.operation && !session.ended) refreshCatalog();
-  if (!active) $('new-conv-btn').focus();
+  if (session.collab) window.collabUI?.onSessionStateChanged(session);
+  if (!active && currentViewName === 'terminal') $('new-conv-btn').focus();
 }
 
 function beginRenameTab(session) {
@@ -2184,6 +2201,7 @@ async function startSessionProcess(session) {
       effort: session.effort,
       resumeId: session.resumeId,
       handoffPath: session.handoffPath || null,
+      collabPromptPath: session.collabPromptPath || null,
       cwd: session.cwd,
       cols: session.terminal.cols,
       rows: session.terminal.rows,
@@ -2191,8 +2209,11 @@ async function startSessionProcess(session) {
   } catch {
     result = { error: '终端服务暂时不可用。' };
   }
-  // The handoff prompt only belongs to the first launch; a restart starts a normal session.
-  if (!result.error) session.handoffPath = '';
+  // The handoff/collab prompt only belongs to the first launch; a restart starts a normal session.
+  if (!result.error) {
+    session.handoffPath = '';
+    session.collabPromptPath = '';
+  }
   if (session.disposed) {
     window.motion.close(session.id);
     return;
@@ -2309,7 +2330,7 @@ async function activateLazySession(session) {
 async function openSession(target, title, options = {}) {
   const isLazy = Boolean(options.lazy);
   const shouldSelect = options.select !== false;
-  if (!isLazy) setView('terminal');
+  if (!isLazy && !options.stayInView) setView('terminal');
   if (sessions.size >= maxSessions) {
     if (!isLazy) setTransientStatus(`最多可同时打开 ${maxSessions} 个终端。`);
     return null;
@@ -2336,8 +2357,9 @@ async function openSession(target, title, options = {}) {
 
   const pane = document.createElement('div');
   pane.className = 'terminal-pane';
-  pane.hidden = !shouldSelect;
-  $('terminals').append(pane);
+  const mountInCollab = Boolean(launchOpts.collab && currentViewName === 'collab' && $('collab-terminal-host'));
+  pane.hidden = mountInCollab ? !launchOpts.collabSelect : !shouldSelect;
+  (mountInCollab ? $('collab-terminal-host') : $('terminals')).append(pane);
 
   const termTheme = activeTheme.terminal || activeTheme.theme;
   const terminal = new Terminal({
@@ -2404,6 +2426,8 @@ async function openSession(target, title, options = {}) {
     resumeId: launchOpts.resumeId || '',
     resolvedSessionRef: launchOpts.resumeId || '',
     handoffPath: launchOpts.handoffPath || '',
+    collabPromptPath: launchOpts.collabPromptPath || '',
+    collab: launchOpts.collab || null,
     model: launchOpts.model,
     effort: launchOpts.effort,
     title,
@@ -2517,6 +2541,9 @@ async function openSession(target, title, options = {}) {
   });
 
   if (!isLazy) {
+    if (mountInCollab && launchOpts.collabSelect) {
+      try { fit.fit(); } catch { /* ignore */ }
+    }
     await startSessionProcess(session);
   }
   return session;
@@ -2864,6 +2891,20 @@ const commandPalette = createCommandPalette({
       },
       {
         group: '工作区操作',
+        label: '打开多 CLI 协同工作区',
+        glyph: '❖',
+        keywords: 'collab multi cli swarm team leader worker',
+        run: () => setView('collab'),
+      },
+      {
+        group: '工作区操作',
+        label: '新建多 CLI 协同任务…',
+        glyph: '+',
+        keywords: 'new collab multi cli task worktree',
+        run: () => window.collabUI?.openCreateDialog(),
+      },
+      {
+        group: '工作区操作',
         label: '切换侧栏显示',
         shortcut: 'Ctrl⇧B',
         glyph: '◫',
@@ -3002,6 +3043,7 @@ async function loadCatalog() {
   renderEmptyStateActions();
   renderProjectTree();
   contextUsage?.renderCapsule(active);
+  window.collabUI?.onCatalogUpdated();
 
   checkPublicVersions();
   renderVersionList();
@@ -3169,6 +3211,7 @@ if ($('read-selection')) {
 }
 $('open-palette').addEventListener('click', () => commandPalette.open());
 $('terminal-view').addEventListener('click', () => setView('terminal'));
+$('collab-view')?.addEventListener('click', () => setView('collab'));
 $('launchpad-view').addEventListener('click', () => {
   setView('launchpad');
   refreshCatalog();
@@ -3217,6 +3260,28 @@ document.querySelectorAll('.filter-pill').forEach((btn) => {
 });
 
 /* Hydration */
+async function hydrateAppInfo() {
+  if (typeof window.motion?.appInfo !== 'function') return;
+  try {
+    const info = await window.motion.appInfo();
+    if (!info?.version) return;
+    const label = `v${info.version}`;
+    const brandVer = $('brand-version');
+    if (brandVer) {
+      brandVer.textContent = label;
+      brandVer.hidden = false;
+      brandVer.title = `${info.name || 'Terminal Motion'} ${label}`;
+    }
+    const settingsVer = $('settings-app-version');
+    if (settingsVer) settingsVer.textContent = label;
+    const settingsMeta = $('settings-app-meta');
+    if (settingsMeta) {
+      const arch = info.arch === 'x86_64' ? 'x64' : (info.arch || 'x64');
+      settingsMeta.textContent = `Tauri 2 + Rust 原生 ConPTY · Windows ${arch}`;
+    }
+  } catch { /* ignore */ }
+}
+
 initWorkspaceUI();
 initSidebarResizer();
 syncSidebarState();
@@ -3224,5 +3289,42 @@ applyAppearance();
 initGlassSheen();
 initSlidingIndicators();
 updateSessionBadge();
+hydrateAppInfo();
+window.collabUI?.init({
+  getCatalog: () => catalog,
+  getActiveProject: () => activeProject,
+  getHomeDir: () => homeDir,
+  pickDirectory: (defaultPath) => window.motion.pickDirectory(defaultPath || ''),
+  openSession,
+  sendInput: (session, text) => sendInput(session, text),
+  getSession: (taskId, memberId) => {
+    for (const s of sessions.values()) {
+      if (!s.disposed && s.collab?.taskId === taskId && s.collab?.memberId === memberId) {
+        return s;
+      }
+    }
+    return null;
+  },
+  getSessionsForTask: (taskId) => Array.from(sessions.values()).filter((s) => !s.disposed && s.collab?.taskId === taskId),
+  selectInTerminalView: (session) => {
+    if (!session || session.disposed) return;
+    setView('terminal');
+    selectSession(session);
+  },
+  fitSession: (session) => {
+    if (!session || session.disposed) return;
+    try { session.fit.fit(); } catch { /* ignore */ }
+  },
+  clearSession: (session) => {
+    if (!session || session.disposed) return;
+    session.terminal.clear();
+    session.terminal.focus();
+  },
+  closeSession: (session) => removeSession(session),
+  toast: (message, opts) => showMotionToast(message, opts),
+  setView,
+  getCurrentView: () => currentViewName,
+  shortDirName,
+});
 refreshWorkspaceData();
 refreshCatalog();

@@ -1,5 +1,6 @@
 pub mod cli_catalog;
 pub mod clipboard;
+pub mod collab;
 pub mod conpty;
 pub mod context_usage;
 pub mod env;
@@ -58,6 +59,16 @@ impl Default for AppState {
             last_normal_bounds: Mutex::new(read_window_state()),
         }
     }
+}
+
+#[tauri::command]
+fn motion_app_info() -> Value {
+    json!({
+        "name": "Terminal Motion",
+        "version": env!("CARGO_PKG_VERSION"),
+        "arch": std::env::consts::ARCH,
+        "os": std::env::consts::OS,
+    })
 }
 
 #[tauri::command]
@@ -145,6 +156,157 @@ async fn motion_export_handoff(
     tokio::task::spawn_blocking(move || handoff::export_handoff(&cache, &home, &req))
         .await
         .map_err(|_| "对话记录导出失败。".to_string())?
+}
+
+async fn resolve_git_env(state: &AppState) -> (Option<String>, HashMap<String, String>) {
+    let mut env = state.env_cache.terminal_environment(false).await;
+    let mut git = find_cli("git", &env);
+    if git.is_none() {
+        env = state.env_cache.terminal_environment(true).await;
+        git = find_cli("git", &env);
+    }
+    (git, env)
+}
+
+#[tauri::command]
+async fn motion_collab_list() -> Result<Vec<collab::CollabTask>, String> {
+    tokio::task::spawn_blocking(collab::list_tasks)
+        .await
+        .map_err(|_| "协同任务列表读取失败。".to_string())
+}
+
+#[tauri::command]
+async fn motion_collab_create(
+    state: State<'_, AppState>,
+    req: collab::CreateTaskRequest,
+) -> Result<collab::CreateTaskResponse, String> {
+    let (git, env) = resolve_git_env(&state).await;
+    collab::create_task(git.as_deref(), req, Some(&env)).await
+}
+
+#[tauri::command]
+async fn motion_collab_sync(task_id: String) -> Result<collab::CollabTask, String> {
+    tokio::task::spawn_blocking(move || collab::sync_task(&task_id))
+        .await
+        .map_err(|_| "协同状态同步失败。".to_string())?
+}
+
+#[tauri::command]
+async fn motion_collab_update_plan(
+    req: collab::UpdatePlanRequest,
+) -> Result<collab::CollabTask, String> {
+    tokio::task::spawn_blocking(move || collab::update_plan(req))
+        .await
+        .map_err(|_| "协同计划保存失败。".to_string())?
+}
+
+#[tauri::command]
+async fn motion_collab_dispatch(
+    state: State<'_, AppState>,
+    task_id: String,
+) -> Result<collab::DispatchResponse, String> {
+    let (git, env) = resolve_git_env(&state).await;
+    collab::dispatch_workers(git.as_deref(), &task_id, Some(&env)).await
+}
+
+#[tauri::command]
+async fn motion_collab_member_launch(
+    task_id: String,
+    member_id: String,
+) -> Result<collab::MemberLaunchSpec, String> {
+    tokio::task::spawn_blocking(move || collab::build_member_launch(&task_id, &member_id))
+        .await
+        .map_err(|_| "构建成员启动参数失败。".to_string())?
+}
+
+#[tauri::command]
+async fn motion_collab_worker_diff(
+    state: State<'_, AppState>,
+    task_id: String,
+    member_id: String,
+) -> Result<collab::WorkerDiffResponse, String> {
+    let (git, env) = resolve_git_env(&state).await;
+    collab::worker_diff(git.as_deref(), &task_id, &member_id, Some(&env)).await
+}
+
+#[tauri::command]
+async fn motion_collab_prepare_rework(
+    task_id: String,
+    member_id: String,
+    feedback: String,
+) -> Result<collab::ReworkPromptResponse, String> {
+    tokio::task::spawn_blocking(move || collab::prepare_rework(&task_id, &member_id, &feedback))
+        .await
+        .map_err(|_| "准备返工指令失败。".to_string())?
+}
+
+#[tauri::command]
+async fn motion_collab_mark_member(
+    task_id: String,
+    member_id: String,
+    status: String,
+) -> Result<collab::CollabTask, String> {
+    tokio::task::spawn_blocking(move || collab::mark_member_status(&task_id, &member_id, &status))
+        .await
+        .map_err(|_| "更新成员状态失败。".to_string())?
+}
+
+#[tauri::command]
+async fn motion_collab_merge_worker(
+    state: State<'_, AppState>,
+    task_id: String,
+    member_id: String,
+) -> Result<collab::MergeWorkerResponse, String> {
+    let (git, env) = resolve_git_env(&state).await;
+    collab::merge_worker(git.as_deref(), &task_id, &member_id, Some(&env)).await
+}
+
+#[tauri::command]
+async fn motion_collab_abort_merge(
+    state: State<'_, AppState>,
+    task_id: String,
+) -> Result<collab::CollabTask, String> {
+    let (git, env) = resolve_git_env(&state).await;
+    collab::abort_merge(git.as_deref(), &task_id, Some(&env)).await
+}
+
+#[tauri::command]
+async fn motion_collab_prepare_integrate(
+    task_id: String,
+    extra_note: Option<String>,
+) -> Result<collab::IntegratePromptResponse, String> {
+    let note = extra_note.unwrap_or_default();
+    tokio::task::spawn_blocking(move || collab::prepare_integrate(&task_id, &note))
+        .await
+        .map_err(|_| "准备汇总验收指令失败。".to_string())?
+}
+
+#[tauri::command]
+async fn motion_collab_cleanup(
+    state: State<'_, AppState>,
+    task_id: String,
+) -> Result<collab::CollabTask, String> {
+    let (git, env) = resolve_git_env(&state).await;
+    collab::cleanup_worktrees(git.as_deref(), &task_id, Some(&env)).await
+}
+
+#[tauri::command]
+async fn motion_collab_complete(
+    state: State<'_, AppState>,
+    task_id: String,
+    cleanup: Option<bool>,
+) -> Result<collab::CollabTask, String> {
+    let (git, env) = resolve_git_env(&state).await;
+    collab::complete_task(git.as_deref(), &task_id, cleanup.unwrap_or(false), Some(&env)).await
+}
+
+#[tauri::command]
+async fn motion_collab_delete(
+    state: State<'_, AppState>,
+    task_id: String,
+) -> Result<(), String> {
+    let (git, env) = resolve_git_env(&state).await;
+    collab::delete_task(git.as_deref(), &task_id, Some(&env)).await
 }
 
 #[tauri::command]
@@ -923,11 +1085,27 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            motion_app_info,
             motion_catalog,
             motion_shells,
             motion_history,
             motion_context_usage,
             motion_export_handoff,
+            motion_collab_list,
+            motion_collab_create,
+            motion_collab_sync,
+            motion_collab_update_plan,
+            motion_collab_dispatch,
+            motion_collab_member_launch,
+            motion_collab_worker_diff,
+            motion_collab_prepare_rework,
+            motion_collab_mark_member,
+            motion_collab_merge_worker,
+            motion_collab_abort_merge,
+            motion_collab_prepare_integrate,
+            motion_collab_cleanup,
+            motion_collab_complete,
+            motion_collab_delete,
             motion_watch_context_usage,
             motion_unwatch_context_usage,
             motion_git_branches,

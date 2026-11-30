@@ -1,5 +1,6 @@
 use crate::cli_catalog::{build_launch_args, find_cli_def, validate_resume_id};
 use crate::clipboard::{read_clipboard_into_session, SessionImageState};
+use crate::collab::{collab_launch_args, validate_collab_prompt_path};
 use crate::conpty::{spawn_conpty, ConPtyKiller, PseudoConsoleHandle};
 use crate::env::{
     encode_ps_command, find_cli, home_dir, is_batch_file, is_cmd_safe_arg, is_directory,
@@ -19,7 +20,7 @@ use tauri::{AppHandle, Emitter};
 
 pub const OUTPUT_HIGH_WATERMARK: usize = 512 * 1024;
 pub const OUTPUT_LOW_WATERMARK: usize = 128 * 1024;
-pub const MAX_SESSIONS: usize = 8;
+pub const MAX_SESSIONS: usize = 16;
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -39,6 +40,8 @@ pub struct StartRequest {
     pub operation: Option<String>,
     /// Handoff file from `motion_export_handoff`; only used when starting a new session.
     pub handoff_path: Option<String>,
+    /// Collaboration prompt file created by `collab`; only used when starting a new session.
+    pub collab_prompt_path: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -390,7 +393,16 @@ impl SessionManager {
             }
 
             let handoff = req.handoff_path.as_deref().filter(|path| !path.trim().is_empty());
-            if let Some(raw) = handoff.filter(|_| req.mode.as_deref().unwrap_or("new") == "new") {
+            let collab_prompt = req
+                .collab_prompt_path
+                .as_deref()
+                .filter(|path| !path.trim().is_empty());
+            if let Some(raw) = collab_prompt.filter(|_| req.mode.as_deref().unwrap_or("new") == "new") {
+                let Some(path) = validate_collab_prompt_path(raw) else {
+                    return json!({ "error": "协同任务提示词文件不存在或无效。" });
+                };
+                cli_args.extend(collab_launch_args(&req.target, &path));
+            } else if let Some(raw) = handoff.filter(|_| req.mode.as_deref().unwrap_or("new") == "new") {
                 let Some(path) = validate_handoff_path(raw) else {
                     return json!({ "error": "接力记录不存在或已被清理，请重新发起接力。" });
                 };
