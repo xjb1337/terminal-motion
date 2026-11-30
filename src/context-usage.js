@@ -69,6 +69,13 @@ function formatExactTokens(value) {
   return Math.round(Number(value)).toLocaleString('en-US');
 }
 
+function formatUsd(value) {
+  const n = Number(value);
+  if (n < 0.01) return `$${n.toFixed(4)}`;
+  if (n < 1) return `$${n.toFixed(3)}`;
+  return `$${n.toFixed(2)}`;
+}
+
 function formatPercentShort(percent) {
   const p = clampPercent(percent);
   if (p === null) return '';
@@ -793,9 +800,20 @@ function createContextUsageController({
         }));
       }
       if (snapshot.cacheReadTokens != null) {
-        tiles.push(createMetricTile('缓存命中', formatCompactTokens(snapshot.cacheReadTokens), {
-          title: `${formatExactTokens(snapshot.cacheReadTokens)} tokens`,
-        }));
+        const hitSub = [formatCompactTokens(snapshot.cacheReadTokens)];
+        if (snapshot.totalCacheHitPercent != null) {
+          hitSub.push(`累计 ${formatPercentDetailed(snapshot.totalCacheHitPercent)}`);
+        }
+        tiles.push(createMetricTile(
+          '缓存命中',
+          snapshot.cacheHitPercent != null
+            ? formatPercentDetailed(snapshot.cacheHitPercent)
+            : formatCompactTokens(snapshot.cacheReadTokens),
+          {
+            title: `本轮 ${formatExactTokens(snapshot.cacheReadTokens)} tokens 来自缓存，占本轮输入的比例`,
+            sub: snapshot.cacheHitPercent != null ? hitSub.join(' · ') : '',
+          },
+        ));
       }
       if (snapshot.cacheWriteTokens != null && snapshot.cacheWriteTokens > 0) {
         tiles.push(createMetricTile('缓存写入', formatCompactTokens(snapshot.cacheWriteTokens), {
@@ -810,6 +828,21 @@ function createContextUsageController({
       if (snapshot.reasoningTokens != null && snapshot.reasoningTokens > 0) {
         tiles.push(createMetricTile('推理 Token', formatCompactTokens(snapshot.reasoningTokens), {
           title: `${formatExactTokens(snapshot.reasoningTokens)} tokens`,
+        }));
+      }
+      if (snapshot.outputTokensPerSec != null) {
+        const avgSpeed = snapshot.avgOutputTokensPerSec;
+        tiles.push(createMetricTile('输出速度', `${snapshot.outputTokensPerSec} tok/s`, {
+          title: '本轮输出 token ÷ 响应耗时，耗时包含等待首个 token 的时间',
+          sub: avgSpeed != null ? `平均 ${avgSpeed} tok/s` : '',
+        }));
+      }
+      if (snapshot.costUsd != null) {
+        tiles.push(createMetricTile('会话费用', formatUsd(snapshot.costUsd), {
+          title: snapshot.costEstimated
+            ? '按模型官方 API 标价（标准档、短上下文）估算，未计订阅额度、中转平台折扣和长上下文加价'
+            : '会话日志记录的费用',
+          sub: snapshot.costEstimated ? '按标价估算' : '日志记录',
         }));
       }
 
