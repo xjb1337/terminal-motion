@@ -165,6 +165,31 @@ fn cleanup_session_images(image_state: &Arc<Mutex<SessionImageState>>) {
     cleanup_image_dir(dir);
 }
 
+/// Takes the pseudoconsole out of its slot without holding the lock while it closes.
+///
+/// `ClosePseudoConsole` can block until the output pipe is drained (Windows 10 and Windows 11
+/// before 24H2), so callers must never run it under the `pty` mutex or on the Tauri main thread.
+fn take_pty(pty: &Mutex<Option<PseudoConsoleHandle>>) -> Option<PseudoConsoleHandle> {
+    match pty.lock() {
+        Ok(mut guard) => guard.take(),
+        Err(poisoned) => poisoned.into_inner().take(),
+    }
+}
+
+/// Tears down a session off the calling thread: closes the pseudoconsole and removes temporary
+/// clipboard images. The reader thread keeps draining output meanwhile, so the close cannot stall.
+fn release_session_resources(entry: SessionEntry) {
+    entry.flow.mark_closed();
+    entry.killer.kill();
+    let handle = take_pty(&entry.pty);
+    let image_state = Arc::clone(&entry.image_state);
+    std::thread::spawn(move || {
+        drop(handle);
+        cleanup_session_images(&image_state);
+        drop(entry);
+    });
+}
+
 /// Decodes valid UTF-8 prefix from `pending`, retaining incomplete trailing multi-byte sequence.
 pub fn drain_utf8_chunk(pending: &mut Vec<u8>) -> String {
     match std::str::from_utf8(pending) {
@@ -422,7 +447,9 @@ impl SessionManager {
             let mut map = self.sessions.lock().unwrap();
             if map.contains_key(&id) || map.len() >= MAX_SESSIONS {
                 killer.kill();
-                drop(pty.lock().unwrap().take());
+                let handle = take_pty(&pty);
+                drop(map);
+                drop(handle);
                 return json!({ "error": format!("最多可同时运行 {MAX_SESSIONS} 个终端。") });
             }
             map.insert(
@@ -457,7 +484,7 @@ impl SessionManager {
         let flow_for_waiter = Arc::clone(&flow);
         std::thread::spawn(move || {
             let code = process.wait();
-            drop(pty_for_waiter.lock().unwrap().take());
+            drop(take_pty(&pty_for_waiter));
             let _ = exit_tx.send(code);
             flow_for_waiter.mark_exited();
         });
@@ -466,19 +493,24 @@ impl SessionManager {
         std::thread::spawn(move || {
             let mut buf = [0u8; 8192];
             let mut pending = Vec::new();
+            // Once the session is closed, keep reading and discard output until EOF. ConPTY only
+            // finishes closing after its output pipe drains; stopping early would stall it.
+            let mut discarding = false;
             loop {
-                if !flow.wait_if_paused() {
-                    break;
+                if !discarding && !flow.wait_if_paused() {
+                    discarding = true;
                 }
                 match reader.read(&mut buf) {
                     Ok(0) => break,
+                    Ok(_) if discarding => {}
                     Ok(n) => {
                         pending.extend_from_slice(&buf[..n]);
                         let text = drain_utf8_chunk(&mut pending);
                         if !text.is_empty() {
                             let bytes = text.len();
                             if !flow.record_sent(bytes) {
-                                break;
+                                discarding = true;
+                                continue;
                             }
                             let _ = app.emit("motion:data", DataEvent { id, data: text, bytes });
                         }
@@ -486,7 +518,8 @@ impl SessionManager {
                     Err(_) => break,
                 }
             }
-            if !pending.is_empty() {
+            drop(reader);
+            if !discarding && !pending.is_empty() {
                 let tail = String::from_utf8_lossy(&pending).into_owned();
                 let bytes = tail.len();
                 if flow.record_sent(bytes) {
@@ -505,7 +538,7 @@ impl SessionManager {
             };
             if let Some(entry) = removed {
                 entry.flow.mark_closed();
-                drop(entry.pty.lock().unwrap().take());
+                drop(take_pty(&entry.pty));
                 cleanup_session_images(&entry.image_state);
                 let _ = app.emit("motion:exit", ExitEvent { id, code: exit_code });
             }
@@ -580,10 +613,7 @@ impl SessionManager {
             map.remove(&id)
         };
         if let Some(entry) = removed {
-            entry.flow.mark_closed();
-            entry.killer.kill();
-            drop(entry.pty.lock().unwrap().take());
-            cleanup_session_images(&entry.image_state);
+            release_session_resources(entry);
         }
     }
 
@@ -593,10 +623,7 @@ impl SessionManager {
             map.drain().map(|(_, v)| v).collect()
         };
         for entry in entries {
-            entry.flow.mark_closed();
-            entry.killer.kill();
-            drop(entry.pty.lock().unwrap().take());
-            cleanup_session_images(&entry.image_state);
+            release_session_resources(entry);
         }
     }
 }
