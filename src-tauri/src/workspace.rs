@@ -171,8 +171,12 @@ pub async fn run_git(
     }
 
     let mut cmd = Command::new(exe);
+    // Folders opened in the workbench may be untrusted; a repo-local `core.fsmonitor` would
+    // otherwise run an arbitrary command during index refreshes (e.g. `git switch`).
     cmd.arg("-c")
         .arg(format!("core.hooksPath={GIT_NULL}"))
+        .arg("-c")
+        .arg("core.fsmonitor=false")
         .args(args)
         .current_dir(cwd)
         .env_clear()
