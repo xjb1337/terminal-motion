@@ -5,6 +5,7 @@ use crate::env::{
     encode_ps_command, find_cli, home_dir, is_batch_file, is_cmd_safe_arg, is_directory,
     powershell_exe, quote_ps, EnvCache,
 };
+use crate::handoff::{handoff_launch_args, validate_handoff_path};
 use crate::history::read_git_branch;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -36,6 +37,8 @@ pub struct StartRequest {
     pub effort: Option<String>,
     pub cli_id: Option<String>,
     pub operation: Option<String>,
+    /// Handoff file from `motion_export_handoff`; only used when starting a new session.
+    pub handoff_path: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -384,6 +387,14 @@ impl SessionManager {
                     );
                     cli_args.push(effort.to_string());
                 }
+            }
+
+            let handoff = req.handoff_path.as_deref().filter(|path| !path.trim().is_empty());
+            if let Some(raw) = handoff.filter(|_| req.mode.as_deref().unwrap_or("new") == "new") {
+                let Some(path) = validate_handoff_path(raw) else {
+                    return json!({ "error": "接力记录不存在或已被清理，请重新发起接力。" });
+                };
+                cli_args.extend(handoff_launch_args(&req.target, &path));
             }
 
             if req.target == "pi" {

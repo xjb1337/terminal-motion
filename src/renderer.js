@@ -73,6 +73,9 @@ let sidebarFitTimer = null;
 let sidebarTransitionCleanup = null;
 let tabContextMenuBound = false;
 let contextMenuTabSession = null;
+let contextMenuPoint = { x: 0, y: 0 };
+
+const HANDOFF_SOURCES = ['codex', 'claude', 'pi', 'antigravity'];
 
 function resolveActiveTheme(themeId) {
   if (typeof window.resolveTerminalTheme === 'function') {
@@ -1966,6 +1969,8 @@ function ensureTabContextMenuBound() {
       } catch {
         showMotionToast('复制工作目录失败', { tone: 'error' });
       }
+    } else if (action === 'handoff') {
+      openHandoffMenu(session);
     } else if (action === 'close-others') {
       requestCloseOtherSessions(session);
     } else if (action === 'close') {
@@ -1987,14 +1992,79 @@ function openTabContextMenu(session, event) {
   setDisabled('rename', session.renaming);
   setDisabled('restart', !session.ended || Boolean(session.operation && session.exitCode === 0));
   setDisabled('copy-cwd', !session.cwd);
+  setDisabled('handoff', !HANDOFF_SOURCES.includes(session.target));
   setDisabled('close-others', sessions.size <= 1);
   setDisabled('close', session.closeBtn?.disabled);
 
+  contextMenuPoint = { x: event.clientX, y: event.clientY };
   menu.showPopover();
   const maxLeft = Math.max(8, innerWidth - menu.offsetWidth - 8);
   const maxTop = Math.max(8, innerHeight - menu.offsetHeight - 8);
   menu.style.left = Math.max(8, Math.min(event.clientX, maxLeft)) + 'px';
   menu.style.top = Math.max(8, Math.min(event.clientY, maxTop)) + 'px';
+}
+
+function openHandoffMenu(session) {
+  const menu = $('handoff-menu');
+  if (!menu || session.disposed) return;
+  menu.replaceChildren();
+  const targets = catalog.filter((item) => item.installed && item.id !== session.target);
+  for (const cli of targets) {
+    const item = button('', () => {
+      try { menu.hidePopover(); } catch { /* already closed */ }
+      handoffSession(session, cli);
+    });
+    item.className = 'popover-item';
+    item.setAttribute('role', 'menuitem');
+    const left = document.createElement('span');
+    left.className = 'popover-item-left';
+    const mark = textSpan('', cli.mark);
+    mark.style.color = cli.color;
+    mark.style.fontFamily = 'var(--mono)';
+    left.append(mark, textSpan('', cli.name));
+    item.append(left);
+    menu.append(item);
+  }
+  if (!targets.length) {
+    const empty = button('没有其他已安装的 CLI', () => {});
+    empty.className = 'popover-item';
+    empty.disabled = true;
+    menu.append(empty);
+  }
+
+  menu.showPopover();
+  const maxLeft = Math.max(8, innerWidth - menu.offsetWidth - 8);
+  const maxTop = Math.max(8, innerHeight - menu.offsetHeight - 8);
+  menu.style.left = Math.max(8, Math.min(contextMenuPoint.x, maxLeft)) + 'px';
+  menu.style.top = Math.max(8, Math.min(contextMenuPoint.y, maxTop)) + 'px';
+  menu.querySelector('button:not(:disabled)')?.focus();
+}
+
+async function handoffSession(session, cli) {
+  const source = getCliById(session.target);
+  setTransientStatus(`正在整理 ${session.title} 的对话记录…`);
+  let exported;
+  try {
+    exported = await window.motion.exportHandoff({
+      sessionId: session.id,
+      cliId: session.target,
+      cwd: session.cwd || '',
+      resumeId: session.resumeId || null,
+      startedAtMs: session.startedAtMs || Date.now(),
+      mode: session.mode || null,
+    });
+  } catch (error) {
+    showMotionToast(typeof error === 'string' ? error : '对话记录导出失败。', { tone: 'error' });
+    return;
+  }
+  const opened = await openSession(cli.id, `${cli.name} · 接力自 ${source?.name || session.target}`, {
+    cwd: session.cwd,
+    mode: 'new',
+    handoffPath: exported.path,
+  });
+  if (!opened) return;
+  const omitted = exported.omittedCount ? `，省略了较早的 ${exported.omittedCount} 条` : '';
+  showMotionToast(`已交给 ${cli.name}：${exported.messageCount} 条消息${omitted}`, { tone: 'success' });
 }
 
 function removeSession(session) {
@@ -2113,6 +2183,7 @@ async function startSessionProcess(session) {
       model: session.model,
       effort: session.effort,
       resumeId: session.resumeId,
+      handoffPath: session.handoffPath || null,
       cwd: session.cwd,
       cols: session.terminal.cols,
       rows: session.terminal.rows,
@@ -2120,6 +2191,8 @@ async function startSessionProcess(session) {
   } catch {
     result = { error: '终端服务暂时不可用。' };
   }
+  // The handoff prompt only belongs to the first launch; a restart starts a normal session.
+  if (!result.error) session.handoffPath = '';
   if (session.disposed) {
     window.motion.close(session.id);
     return;
@@ -2330,6 +2403,7 @@ async function openSession(target, title, options = {}) {
     mode: launchOpts.mode || 'new',
     resumeId: launchOpts.resumeId || '',
     resolvedSessionRef: launchOpts.resumeId || '',
+    handoffPath: launchOpts.handoffPath || '',
     model: launchOpts.model,
     effort: launchOpts.effort,
     title,

@@ -3,6 +3,7 @@ pub mod clipboard;
 pub mod conpty;
 pub mod context_usage;
 pub mod env;
+pub mod handoff;
 pub mod history;
 pub mod pty;
 pub mod resources;
@@ -132,6 +133,18 @@ async fn motion_context_usage(
     tokio::task::spawn_blocking(move || cache.query(&home, &req))
         .await
         .map_err(|_| "上下文用量读取失败。".to_string())
+}
+
+#[tauri::command]
+async fn motion_export_handoff(
+    state: State<'_, AppState>,
+    req: ContextUsageRequest,
+) -> Result<handoff::HandoffFile, String> {
+    let home = PathBuf::from(home_dir());
+    let cache = state.context_usage_cache.clone();
+    tokio::task::spawn_blocking(move || handoff::export_handoff(&cache, &home, &req))
+        .await
+        .map_err(|_| "对话记录导出失败。".to_string())?
 }
 
 #[tauri::command]
@@ -914,6 +927,7 @@ pub fn run() {
             motion_shells,
             motion_history,
             motion_context_usage,
+            motion_export_handoff,
             motion_watch_context_usage,
             motion_unwatch_context_usage,
             motion_git_branches,

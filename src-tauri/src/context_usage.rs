@@ -250,6 +250,13 @@ impl ContextUsageCache {
         }
     }
 
+    /// Finds the log file behind a session the same way [`Self::query`] does.
+    pub fn transcript_path(&self, home_dir: &Path, req: &ContextUsageRequest) -> Option<PathBuf> {
+        self.query(home_dir, req);
+        let guard = self.inner.lock().ok()?;
+        guard.session_bindings.get(&req.session_id).map(|binding| binding.path.clone())
+    }
+
     pub fn query(&self, home_dir: &Path, req: &ContextUsageRequest) -> ContextUsageSnapshot {
         let cli_id = req.cli_id.trim().to_ascii_lowercase();
         if !matches!(cli_id.as_str(), "codex" | "claude" | "antigravity" | "pi") {

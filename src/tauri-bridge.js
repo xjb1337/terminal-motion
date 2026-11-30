@@ -66,6 +66,7 @@
     shells: () => invoke('motion_shells'),
     history: () => invoke('motion_history'),
     contextUsage: (req) => invoke('motion_context_usage', { req }),
+    exportHandoff: (req) => invoke('motion_export_handoff', { req }),
     watchContextUsage: (req) => invoke('motion_watch_context_usage', { req }).catch(() => {}),
     unwatchContextUsage: () => invoke('motion_unwatch_context_usage').catch(() => {}),
     gitBranches: (dirs) => invoke('motion_git_branches', { dirs: Array.isArray(dirs) ? dirs : [] }),
