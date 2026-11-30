@@ -22,9 +22,9 @@
 npm run dev
 # 或直接运行：cargo run --manifest-path src-tauri/Cargo.toml
 
-# 静态检查（前端 JS 语法 + Rust 编译检查）
+# 检查与测试（前端 JS 语法 + Rust 编译检查 + Rust 单元测试）
 npm test
-# 分步执行：npm run check / npm run check:rust
+# 分步执行：npm run check / npm run check:rust / npm run test:rust
 
 # 构建发布版并打包 ZIP + SHA256 到 dist/tauri/
 npm run package
