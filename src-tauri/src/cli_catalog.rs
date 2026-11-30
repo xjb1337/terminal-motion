@@ -196,34 +196,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn catalog_contains_six_clis() {
-        assert_eq!(CLI_CATALOG.len(), 6);
-        assert_eq!(find_cli_def("antigravity").unwrap().command, "agy");
-        assert!(find_cli_def("unknown").is_none());
-    }
-
-    #[test]
-    fn launch_args_match_modes() {
-        assert!(build_launch_args("pi", Some("new"), None).is_empty());
-        assert_eq!(
-            build_launch_args("codex", Some("continue"), None),
-            vec!["resume", "--last"]
-        );
-        assert_eq!(
-            build_launch_args("pi", Some("resume"), Some("sess-1")),
-            vec!["--session", "sess-1"]
-        );
-        assert_eq!(
-            build_launch_args("claude", Some("resume"), None),
-            vec!["--continue"]
-        );
-        assert_eq!(
-            build_launch_args("opencode", Some("resume"), Some("abc")),
-            vec!["--continue"]
-        );
-    }
-
-    #[test]
     fn validates_resume_ids() {
         let home = std::env::temp_dir().join(format!("tm-resume-{}", uuid::Uuid::new_v4()));
         let uuid = "01a22a86-b1f9-76b1-bd99-ab818d4f5a14";

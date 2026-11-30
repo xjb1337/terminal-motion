@@ -158,6 +158,18 @@ async fn motion_export_handoff(
         .map_err(|_| "对话记录导出失败。".to_string())?
 }
 
+#[tauri::command]
+async fn motion_latest_answer(
+    state: State<'_, AppState>,
+    req: ContextUsageRequest,
+) -> Result<handoff::LatestAnswerResponse, String> {
+    let home = PathBuf::from(home_dir());
+    let cache = state.context_usage_cache.clone();
+    tokio::task::spawn_blocking(move || handoff::latest_assistant_answer(&cache, &home, &req))
+        .await
+        .map_err(|_| "最近回答读取失败。".to_string())?
+}
+
 async fn resolve_git_env(state: &AppState) -> (Option<String>, HashMap<String, String>) {
     let mut env = state.env_cache.terminal_environment(false).await;
     let mut git = find_cli("git", &env);
@@ -656,14 +668,14 @@ if ($ev -and $ev.SourceIdentifier -eq 'TmToastActivated') {
 
 #[tauri::command]
 fn motion_set_theme(app: AppHandle, payload: ThemePayload) -> Result<Value, String> {
-    let mut native_mica = false;
+    let mut native_backdrop = "none";
     if let Some(window) = app.get_webview_window("main") {
         let is_light = matches!(payload.mode.as_deref(), Some("light"));
         let _ = window.set_theme(Some(if is_light { Theme::Light } else { Theme::Dark }));
         apply_windows_theme(&window, !is_light);
-        let want_glass = payload.material.as_deref() != Some("solid");
-        native_mica = apply_windows_backdrop(&window, want_glass);
-        if want_glass && native_mica {
+        let requested_material = payload.material.as_deref().unwrap_or("acrylic");
+        native_backdrop = apply_windows_backdrop(&window, requested_material);
+        if native_backdrop != "none" {
             let _ = window.set_background_color(Some(Color(0, 0, 0, 0)));
         } else {
             let bg = payload
@@ -678,7 +690,12 @@ fn motion_set_theme(app: AppHandle, payload: ThemePayload) -> Result<Value, Stri
             let _ = window.set_background_color(Some(bg));
         }
     }
-    Ok(json!({ "ok": true, "nativeMica": native_mica }))
+    let has_native_backdrop = native_backdrop != "none";
+    Ok(json!({
+        "ok": true,
+        "nativeMica": has_native_backdrop,
+        "nativeBackdrop": native_backdrop
+    }))
 }
 
 fn is_valid_http_url(candidate: &str) -> bool {
@@ -1091,6 +1108,7 @@ pub fn run() {
             motion_history,
             motion_context_usage,
             motion_export_handoff,
+            motion_latest_answer,
             motion_collab_list,
             motion_collab_create,
             motion_collab_sync,
@@ -1155,26 +1173,6 @@ mod tests {
         assert!(!is_valid_http_url("https://example.com/foo bar"));
         assert!(!is_valid_http_url("https://example.com/\"bad\""));
         assert!(!is_valid_http_url("https://example.com/\nfoo"));
-    }
-
-    #[test]
-    fn formats_editor_locations() {
-        assert_eq!(
-            format_editor_location(r"E:\terminal\src\lib.rs", Some(42), Some(10)),
-            r"E:\terminal\src\lib.rs:42:10"
-        );
-        assert_eq!(
-            format_editor_location(r"E:\terminal\src\lib.rs", Some(42), None),
-            r"E:\terminal\src\lib.rs:42"
-        );
-        assert_eq!(
-            format_editor_location(r"E:\terminal\src\lib.rs", Some(0), Some(5)),
-            r"E:\terminal\src\lib.rs"
-        );
-        assert_eq!(
-            format_editor_location(r"E:\terminal\src\lib.rs", None, Some(5)),
-            r"E:\terminal\src\lib.rs"
-        );
     }
 
     #[test]

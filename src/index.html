@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN" data-theme="graphite" data-theme-mode="dark" data-material="glass">
+<html lang="zh-CN" data-theme="nebula-dark" data-theme-mode="dark" data-material="acrylic" data-tab-layout="top">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -13,6 +13,8 @@
   <script defer src="vendor/xterm/xterm.js"></script>
   <script defer src="vendor/xterm/addon-fit.js"></script>
   <script defer src="terminal-themes.js"></script>
+  <script defer src="answer-reader.js"></script>
+  <script defer src="smooth-cursor.js"></script>
   <script defer src="terminal-search.js"></script>
   <script defer src="command-palette.js"></script>
   <script defer src="workspace-ui.js"></script>
@@ -24,50 +26,116 @@
 <body>
   <header class="titlebar">
     <div class="titlebar-left">
-      <button type="button" id="toggle-sidebar" class="icon-btn" aria-label="切换侧栏" aria-expanded="true" title="切换侧栏 (Ctrl+Shift+B)">
-        <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <button type="button" id="toggle-sidebar" class="icon-btn topbar-btn" aria-label="切换侧栏" aria-expanded="true" title="切换侧栏 (Ctrl+Shift+B)">
+        <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <rect x="2" y="2.5" width="12" height="11" rx="2"/>
           <line x1="6" y1="2.5" x2="6" y2="13.5"/>
         </svg>
       </button>
-      <div class="brand">
-        <span class="brand-icon" aria-hidden="true">›_</span>
-        <span class="brand-name">Terminal Motion</span>
-        <span id="brand-version" class="brand-version mono" hidden></span>
+
+      <div id="topbar-tab-strip" class="topbar-tab-strip">
+        <div id="session-list" class="session-list" role="group" aria-label="终端会话"></div>
+        <button id="new-conv-btn" class="icon-btn topbar-btn topbar-new-btn" type="button" popovertarget="new-conv-popover" aria-label="新建对话或终端" title="新建对话或终端 (Ctrl+Shift+T)">
+          <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true">
+            <path d="M8 3.2v9.6M3.2 8h9.6"/>
+          </svg>
+        </button>
       </div>
-      <nav class="views" aria-label="工作区">
-        <button type="button" id="terminal-view" aria-pressed="true">终端<span id="session-count" class="count-pill" aria-hidden="true" hidden></span></button>
-        <button type="button" id="collab-view" aria-pressed="false">协同<span id="collab-count" class="count-pill" aria-hidden="true" hidden></span></button>
-        <button type="button" id="launchpad-view" aria-pressed="false">启动台<span id="cli-count" class="count-pill muted" aria-hidden="true" hidden></span></button>
-        <button type="button" id="workspace-settings" aria-pressed="false">设置</button>
-      </nav>
     </div>
+
     <div class="titlebar-right">
-      <button type="button" id="open-palette" class="palette-trigger" aria-label="命令面板" title="命令面板 (Ctrl+Shift+K)">
-        <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <circle cx="7" cy="7" r="4.5"/>
-          <line x1="10.4" y1="10.4" x2="13.8" y2="13.8"/>
-        </svg>
-        <span class="palette-trigger-label">搜索…</span>
-        <kbd class="keycap" aria-hidden="true">Ctrl⇧K</kbd>
-      </button>
+      <div class="topbar-actions">
+        <button id="usage-button" class="usage-capsule compact-topbar" type="button" popovertarget="usage-popover" aria-expanded="false" aria-controls="usage-popover" data-level="normal" data-live="false" hidden>
+          <span class="usage-pill-group">
+            <span id="usage-live-dot" class="usage-live-dot" aria-hidden="true"></span>
+            <span id="usage-pill-track" class="usage-pill-track" aria-hidden="true" hidden>
+              <span id="usage-pill-fill" class="usage-pill-fill"></span>
+            </span>
+            <span id="usage-pill-text" class="usage-pill-text mono">--</span>
+          </span>
+          <span id="usage-pill-cache" class="usage-pill-extra" hidden>
+            <span class="usage-pill-k">缓存</span>
+            <span id="usage-pill-cache-val" class="usage-pill-v mono">--</span>
+          </span>
+          <span id="usage-pill-speed" class="usage-pill-extra" hidden>
+            <span class="usage-pill-k">速度</span>
+            <span id="usage-pill-speed-val" class="usage-pill-v mono">--</span>
+          </span>
+        </button>
+
+        <button id="read-answer-btn" class="icon-btn topbar-btn" type="button" aria-label="沉浸阅读" title="阅读最近输出或选中文本" disabled>
+          <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M2.5 3.5h4.2a1.8 1.8 0 0 1 1.3.6 1.8 1.8 0 0 1 1.3-.6h4.2v9H9.3a1.8 1.8 0 0 0-1.3.6 1.8 1.8 0 0 0-1.3-.6H2.5z"/>
+            <line x1="8" y1="4.1" x2="8" y2="12.5"/>
+          </svg>
+        </button>
+        <button id="term-search-btn" class="icon-btn topbar-btn" type="button" aria-label="搜索终端" title="搜索终端 (Ctrl+Shift+F)" disabled>
+          <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="7" cy="7" r="4.3"/>
+            <line x1="10.3" y1="10.3" x2="13.6" y2="13.6"/>
+          </svg>
+        </button>
+        <button id="term-clear-btn" class="icon-btn topbar-btn" type="button" aria-label="清空屏幕" title="清空屏幕" disabled>
+          <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M3 4.5h10M5.5 4.5V3h5v1.5M4.5 4.5l.7 8.5h5.6l.7-8.5"/>
+          </svg>
+        </button>
+
+        <span class="topbar-divider" aria-hidden="true"></span>
+
+        <button type="button" id="open-palette" class="icon-btn topbar-btn" aria-label="命令面板" title="命令面板 (Ctrl+Shift+K)">
+          <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="2.2" y="3" width="11.6" height="10" rx="2"/>
+            <path d="M5 7l2 1.5L5 10"/>
+            <line x1="8.5" y1="10" x2="11" y2="10"/>
+          </svg>
+        </button>
+
+        <nav class="topbar-views" aria-label="视图切换">
+          <button type="button" id="collab-view" class="icon-btn topbar-btn topbar-nav-btn" aria-pressed="false" aria-label="多 CLI 协同" title="多 CLI 协同">
+            <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="8" cy="3.5" r="1.7"/>
+              <circle cx="3.8" cy="11.8" r="1.7"/>
+              <circle cx="12.2" cy="11.8" r="1.7"/>
+              <path d="M8 5.2v2.4M8 7.6l-3.2 2.7M8 7.6l3.2 2.7"/>
+            </svg>
+            <span id="collab-count" class="topbar-badge" aria-hidden="true" hidden></span>
+          </button>
+          <button type="button" id="launchpad-view" class="icon-btn topbar-btn topbar-nav-btn" aria-pressed="false" aria-label="CLI 启动台" title="CLI 启动台">
+            <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="2.5" y="2.5" width="4.4" height="4.4" rx="1"/>
+              <rect x="9.1" y="2.5" width="4.4" height="4.4" rx="1"/>
+              <rect x="2.5" y="9.1" width="4.4" height="4.4" rx="1"/>
+              <rect x="9.1" y="9.1" width="4.4" height="4.4" rx="1"/>
+            </svg>
+            <span id="cli-count" class="visually-hidden" aria-hidden="true" hidden></span>
+          </button>
+          <button type="button" id="workspace-settings" class="icon-btn topbar-btn topbar-nav-btn" aria-pressed="false" aria-label="设置" title="设置 (Ctrl+,)">
+            <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="8" cy="8" r="2.2"/>
+              <path d="M8 2.2v1.3M8 12.5v1.3M2.2 8h1.3M12.5 8h1.3M3.9 3.9l.95.95M11.15 11.15l.95.95M12.1 3.9l-.95.95M4.85 11.15l-.95.95"/>
+            </svg>
+          </button>
+        </nav>
+      </div>
+
       <div class="window-controls" id="window-controls" hidden>
         <button type="button" id="win-minimize" class="win-btn" aria-label="最小化" title="最小化">
-          <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true">
+          <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" aria-hidden="true">
             <line x1="3" y1="8" x2="13" y2="8"/>
           </svg>
         </button>
         <button type="button" id="win-maximize" class="win-btn" aria-label="最大化" title="最大化">
-          <svg id="win-maximize-icon" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" aria-hidden="true">
+          <svg id="win-maximize-icon" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linejoin="round" aria-hidden="true">
             <rect x="3" y="3" width="10" height="10" rx="1"/>
           </svg>
-          <svg id="win-restore-icon" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" aria-hidden="true" hidden>
+          <svg id="win-restore-icon" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linejoin="round" aria-hidden="true" hidden>
             <rect x="2.5" y="4.5" width="8.5" height="8.5" rx="1"/>
             <path d="M5 4.5V3a1 1 0 0 1 1-1h7a1 1 0 0 1 1 1v7a1 1 0 0 1-1 1h-2"/>
           </svg>
         </button>
         <button type="button" id="win-close" class="win-btn win-btn-close" aria-label="关闭" title="关闭">
-          <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true">
+          <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" aria-hidden="true">
             <line x1="3.5" y1="3.5" x2="12.5" y2="12.5"/>
             <line x1="12.5" y1="3.5" x2="3.5" y2="12.5"/>
           </svg>
@@ -78,9 +146,28 @@
 
   <div class="workspace" id="workspace">
     <aside class="sidebar" id="sidebar">
+      <section id="sidebar-tabs-section" class="sidebar-tabs-section" aria-label="活动会话" hidden>
+        <details id="sidebar-tabs-details" class="sidebar-tabs-details" open>
+          <summary class="sidebar-section-head">
+            <span class="sidebar-section-title">
+              <span>TABS</span>
+              <svg class="sidebar-chevron" viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M4.5 6.2 8 9.8l3.5-3.6"/>
+              </svg>
+            </span>
+            <button type="button" id="sidebar-new-conv-btn" class="icon-btn mini sidebar-tabs-add" popovertarget="new-conv-popover" aria-label="新建会话" title="新建对话或终端">
+              <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" aria-hidden="true">
+                <path d="M8 3.25v9.5M3.25 8h9.5"/>
+              </svg>
+            </button>
+          </summary>
+          <div id="sidebar-tabs-body" class="sidebar-tabs-body"></div>
+        </details>
+      </section>
+
       <div class="sidebar-top">
         <div class="sidebar-head">
-          <span>项目</span>
+          <span>PROJECTS</span>
           <div class="sidebar-head-actions">
             <button type="button" id="refresh-workspace" class="icon-btn mini" aria-label="刷新项目与历史对话" title="刷新项目与历史对话">
               <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -109,41 +196,6 @@
     <div id="sidebar-resizer" class="sidebar-resizer" role="separator" aria-orientation="vertical" aria-label="调整侧栏宽度" tabindex="0"></div>
 
     <main id="terminal" class="terminal-view">
-      <div class="terminal-header">
-        <div class="terminal-header-left">
-          <div id="active-project-chip" class="project-chip" title="当前项目">
-            <svg class="chip-folder-icon" viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M2.2 4.3a1.3 1.3 0 0 1 1.3-1.3h2.6l1.3 1.4h5.1a1.3 1.3 0 0 1 1.3 1.3v6a1.3 1.3 0 0 1-1.3 1.3h-9a1.3 1.3 0 0 1-1.3-1.3z"/>
-            </svg>
-            <span id="active-project-name" class="project-chip-name">~</span>
-            <span id="active-project-branch" class="branch-badge" hidden></span>
-          </div>
-          <div id="session-list" class="session-list" role="group" aria-label="终端会话"></div>
-        </div>
-
-        <div class="terminal-actions">
-          <button id="new-conv-btn" class="button primary compact" type="button" popovertarget="new-conv-popover" title="新建对话或终端">
-            <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M8 3v10M3 8h10"/>
-            </svg>
-            <span>新建对话</span>
-          </button>
-          <div class="action-divider" aria-hidden="true"></div>
-          <button id="read-selection" class="button secondary compact" hidden>阅读选区</button>
-          <button id="term-search-btn" class="icon-btn compact" type="button" aria-label="搜索终端" title="搜索 (Ctrl+Shift+F)">
-            <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <circle cx="7" cy="7" r="4.5"/>
-              <line x1="10.4" y1="10.4" x2="13.8" y2="13.8"/>
-            </svg>
-          </button>
-          <button id="term-clear-btn" class="icon-btn compact" type="button" aria-label="清空屏幕" title="清空屏幕">
-            <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M3 4.5h10M5.5 4.5V3h5v1.5M4.5 4.5l.7 8.5h5.6l.7-8.5"/>
-            </svg>
-          </button>
-        </div>
-      </div>
-
       <div id="terminal-status" role="status" class="terminal-status" hidden>
         <span id="terminal-status-text"></span>
         <div class="terminal-status-actions">
@@ -183,6 +235,41 @@
         <div id="terminals" class="terminals"></div>
         <aside id="usage-dock-host" class="usage-dock-host" aria-label="实时上下文面板" hidden></aside>
 
+        <!-- In-page Immersive Rich Answer Reader -->
+        <section id="answer-reader" class="answer-reader" aria-label="沉浸阅读视图" hidden>
+          <header class="reader-bar">
+            <div class="reader-bar-left">
+              <button type="button" id="reader-back" class="reader-back-btn">
+                <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M10 3.5 5.5 8 10 12.5"/>
+                </svg>
+                <span>终端</span>
+              </button>
+              <span id="reader-title" class="reader-title">最近输出</span>
+              <span id="reader-source-badge" class="reader-source-badge" hidden></span>
+            </div>
+            <div class="reader-bar-right">
+              <button type="button" id="reader-mode-toggle" class="reader-tool-btn" aria-pressed="false">原文</button>
+              <button type="button" id="reader-smaller" class="reader-tool-btn mono" aria-label="缩小阅读字号">A−</button>
+              <button type="button" id="reader-larger" class="reader-tool-btn mono" aria-label="放大阅读字号">A+</button>
+              <button type="button" id="reader-copy" class="reader-tool-btn">复制原文</button>
+            </div>
+          </header>
+
+          <div id="reader-attention-banner" class="reader-notice is-attention" role="status" hidden>
+            <span>终端需要你处理输入或审批；点击「终端」返回。</span>
+          </div>
+          <div id="reader-new-output-banner" class="reader-notice is-updated" role="status" hidden>
+            <span>已收到新输出；本页不跳动，可按需刷新或返回终端。</span>
+            <button type="button" id="reader-refresh" class="reader-notice-btn">刷新阅读</button>
+          </div>
+
+          <div class="reader-scroll">
+            <article id="reader-rendered" class="reader-article" tabindex="0"></article>
+            <pre id="reader-raw" class="reader-raw mono" tabindex="0" hidden></pre>
+          </div>
+        </section>
+
         <div id="terminal-empty" class="terminal-empty">
           <div class="empty-card glass-sheen">
             <div class="empty-project-row">
@@ -209,24 +296,6 @@
           </div>
         </div>
       </div>
-
-      <footer class="terminal-statusbar" aria-label="终端状态栏">
-        <div class="statusbar-left">
-          <span id="status-target" class="status-item status-session" hidden></span>
-          <button id="usage-button" class="usage-capsule" type="button" popovertarget="usage-popover" aria-expanded="false" aria-controls="usage-popover" data-level="normal" data-live="false" hidden>
-            <span id="usage-live-dot" class="usage-live-dot" aria-hidden="true"></span>
-            <span id="usage-pill-track" class="usage-pill-track" aria-hidden="true" hidden>
-              <span id="usage-pill-fill" class="usage-pill-fill"></span>
-            </span>
-            <span id="usage-pill-text" class="usage-pill-text mono">上下文 · --</span>
-          </button>
-        </div>
-        <div class="statusbar-right">
-          <span id="status-dims" class="status-item mono" hidden></span>
-          <span id="status-theme" class="status-item">Graphite</span>
-          <span id="status-font" class="status-item mono">14px</span>
-        </div>
-      </footer>
     </main>
 
     <main id="collab-workspace" class="collab-view" aria-label="多 CLI 协同工作区" hidden>
@@ -356,95 +425,160 @@
     </main>
 
     <main id="settings-view" class="settings-view" aria-labelledby="settings-heading" hidden>
-      <div class="settings-content">
-        <h1 id="settings-heading">设置</h1>
+      <div class="settings-shell">
+        <aside class="settings-nav" aria-label="设置分类">
+          <h1 id="settings-heading" class="settings-nav-title">设置</h1>
+          <nav class="settings-nav-list" role="tablist" aria-orientation="vertical">
+            <button type="button" class="settings-nav-item" data-settings-section="appearance" aria-selected="true">外观与材质</button>
+            <button type="button" class="settings-nav-item" data-settings-section="terminal" aria-selected="false">终端与光标</button>
+            <button type="button" class="settings-nav-item" data-settings-section="behavior" aria-selected="false">工作区与交互</button>
+            <button type="button" class="settings-nav-item" data-settings-section="resources" aria-selected="false">CLI 与资源</button>
+            <button type="button" class="settings-nav-item" data-settings-section="about" aria-selected="false">关于</button>
+          </nav>
+        </aside>
 
-        <section class="settings-section settings-section-head glass-sheen">
-          <h2>默认项目目录</h2>
-          <button id="settings-parent" type="button" class="button secondary"></button>
-        </section>
+        <div class="settings-content" id="settings-content">
+          <section class="settings-group" data-settings-panel="appearance">
+            <h2 class="settings-group-title">主题与布局</h2>
+            <div class="settings-rail-card">
+              <div class="settings-item settings-item-stack">
+                <div class="settings-item-label">主题</div>
+                <div id="theme-list" class="theme-grid settings-theme-grid"></div>
+              </div>
 
-        <section class="settings-section glass-sheen">
-          <h2>外观与终端</h2>
-          <div class="settings-field">
-            <span class="settings-field-label">主题</span>
-            <div id="theme-list" class="theme-grid settings-theme-grid"></div>
-          </div>
-          <div class="settings-section-head">
-            <span class="settings-field-label">界面材质</span>
-            <div id="material-list" class="segmented settings-segmented" role="group" aria-label="界面材质"></div>
-          </div>
-          <div class="settings-section-head">
-            <label for="terminal-font">等宽字体</label>
-            <select id="terminal-font">
-              <option value="Cascadia Mono">Cascadia Mono</option>
-              <option value="JetBrains Mono">JetBrains Mono</option>
-              <option value="Consolas">Consolas</option>
-              <option value="Cascadia Code">Cascadia Code</option>
-              <option value="Sarasa Mono SC">Sarasa Mono SC</option>
-            </select>
-          </div>
-          <div class="settings-section-head">
-            <label for="setting-custom-font">自定义字体</label>
-            <input id="setting-custom-font" type="text" class="settings-input" placeholder="如 Fira Code, MesloLGS NF" autocomplete="off" spellcheck="false">
-          </div>
-          <div class="settings-section-head">
-            <span class="settings-field-label">字号</span>
-            <div class="font-size-stepper">
-              <button id="font-dec" class="button secondary mini" type="button" aria-label="缩小字号">−</button>
-              <button id="font-reset" class="font-size-readout" type="button" title="重置为 14px">14px</button>
-              <button id="font-inc" class="button secondary mini" type="button" aria-label="放大字号">+</button>
+              <div class="settings-item">
+                <div class="settings-item-info">
+                  <span class="settings-item-label">标签布局</span>
+                </div>
+                <div id="tab-layout-list" class="segmented settings-segmented" role="group" aria-label="标签布局"></div>
+              </div>
+
+              <div class="settings-item">
+                <div class="settings-item-info">
+                  <span class="settings-item-label">窗口材质</span>
+                </div>
+                <div id="material-list" class="segmented settings-segmented" role="group" aria-label="窗口材质"></div>
+              </div>
+
+              <div class="settings-item" id="opacity-setting-row">
+                <div class="settings-item-info">
+                  <label class="settings-item-label" for="setting-bg-opacity">背景不透明度</label>
+                </div>
+                <div class="settings-slider-wrap">
+                  <input id="setting-bg-opacity" type="range" class="settings-slider" min="45" max="100" step="1" value="78">
+                  <span id="setting-bg-opacity-value" class="settings-slider-readout mono">78%</span>
+                </div>
+              </div>
             </div>
-          </div>
-          <div class="settings-section-head">
-            <span class="settings-field-label">行高</span>
-            <div id="line-height-list" class="segmented settings-segmented"></div>
-          </div>
-          <div id="font-preview" aria-label="终端预览，包含中文、框线和 Git 分支图标"></div>
-        </section>
+          </section>
 
-        <section class="settings-section glass-sheen">
-          <h2>交互与通知</h2>
-          <label class="settings-toggle-row">
-            <span>桌面通知</span>
-            <input type="checkbox" id="setting-notifications" class="toggle-switch" checked>
-          </label>
-          <label class="settings-toggle-row">
-            <span>关闭运行中会话前确认</span>
-            <input type="checkbox" id="setting-confirm-close" class="toggle-switch" checked>
-          </label>
-          <label class="settings-toggle-row">
-            <span>右键无选区直接粘贴</span>
-            <input type="checkbox" id="setting-right-click-paste" class="toggle-switch">
-          </label>
-        </section>
+          <section class="settings-group" data-settings-panel="terminal" hidden>
+            <h2 class="settings-group-title">字体与排版</h2>
+            <div class="settings-rail-card">
+              <div class="settings-item">
+                <label class="settings-item-label" for="terminal-font">等宽字体</label>
+                <select id="terminal-font">
+                  <option value="Cascadia Mono">Cascadia Mono</option>
+                  <option value="JetBrains Mono">JetBrains Mono</option>
+                  <option value="Consolas">Consolas</option>
+                  <option value="Cascadia Code">Cascadia Code</option>
+                  <option value="Sarasa Mono SC">Sarasa Mono SC</option>
+                </select>
+              </div>
+              <div class="settings-item">
+                <label class="settings-item-label" for="setting-custom-font">自定义字体</label>
+                <input id="setting-custom-font" type="text" class="settings-input" placeholder="如 Maple Mono NF CN, Fira Code" autocomplete="off" spellcheck="false">
+              </div>
+              <div class="settings-item">
+                <span class="settings-item-label">字号</span>
+                <div class="font-size-stepper">
+                  <button id="font-dec" class="button secondary mini" type="button" aria-label="缩小字号">−</button>
+                  <button id="font-reset" class="font-size-readout" type="button" title="重置为 14px">14px</button>
+                  <button id="font-inc" class="button secondary mini" type="button" aria-label="放大字号">+</button>
+                </div>
+              </div>
+              <div class="settings-item">
+                <span class="settings-item-label">行高</span>
+                <div id="line-height-list" class="segmented settings-segmented"></div>
+              </div>
+              <div id="font-preview" aria-label="终端预览"></div>
+            </div>
 
-        <section class="settings-section glass-sheen">
-          <h2>CLI 版本</h2>
-          <div id="versions-list"></div>
-        </section>
+            <h2 class="settings-group-title">光标</h2>
+            <div class="settings-rail-card">
+              <div class="settings-item">
+                <div class="settings-item-info">
+                  <span class="settings-item-label">平滑光标</span>
+                  <span class="settings-item-desc">小幅移动平滑过渡，大范围跳转立即定位</span>
+                </div>
+                <div id="smooth-cursor-list" class="segmented settings-segmented" role="group" aria-label="平滑光标"></div>
+              </div>
+              <div class="settings-item">
+                <span class="settings-item-label">光标形状</span>
+                <div id="cursor-style-list" class="segmented settings-segmented" role="group" aria-label="光标形状"></div>
+              </div>
+              <label class="settings-item settings-toggle-row">
+                <span class="settings-item-label">光标闪烁</span>
+                <input type="checkbox" id="setting-cursor-blink" class="toggle-switch" checked>
+              </label>
+            </div>
+          </section>
 
-        <section class="settings-section glass-sheen">
-          <div class="settings-section-head">
-            <h2>项目资源</h2>
-            <select id="resource-cli" aria-label="资源所属 CLI">
-              <option value="antigravity">Antigravity</option>
-              <option value="pi">Pi</option>
-            </select>
-          </div>
-          <p class="work-path" id="settings-project"></p>
-          <div id="resource-list"></div>
-          <p id="resource-native" hidden></p>
-          <div id="resource-commands" class="command-links"></div>
-        </section>
+          <section class="settings-group" data-settings-panel="behavior" hidden>
+            <h2 class="settings-group-title">目录与交互</h2>
+            <div class="settings-rail-card">
+              <div class="settings-item">
+                <span class="settings-item-label">默认项目目录</span>
+                <button id="settings-parent" type="button" class="button secondary"></button>
+              </div>
+              <label class="settings-item settings-toggle-row">
+                <span class="settings-item-label">桌面通知</span>
+                <input type="checkbox" id="setting-notifications" class="toggle-switch" checked>
+              </label>
+              <label class="settings-item settings-toggle-row">
+                <span class="settings-item-label">关闭运行中会话前确认</span>
+                <input type="checkbox" id="setting-confirm-close" class="toggle-switch" checked>
+              </label>
+              <label class="settings-item settings-toggle-row">
+                <span class="settings-item-label">右键无选区直接粘贴</span>
+                <input type="checkbox" id="setting-right-click-paste" class="toggle-switch">
+              </label>
+            </div>
+          </section>
 
-        <section class="settings-section glass-sheen">
-          <div class="settings-section-head">
-            <h2>关于 Terminal Motion</h2>
-            <span id="settings-app-version" class="about-version-pill mono">v--</span>
-          </div>
-          <p id="settings-app-meta" class="about-meta"></p>
-        </section>
+          <section class="settings-group" data-settings-panel="resources" hidden>
+            <h2 class="settings-group-title">CLI 版本</h2>
+            <div class="settings-rail-card">
+              <div id="versions-list"></div>
+            </div>
+
+            <h2 class="settings-group-title">项目资源</h2>
+            <div class="settings-rail-card">
+              <div class="settings-item">
+                <span class="settings-item-label">所属 CLI</span>
+                <select id="resource-cli" aria-label="资源所属 CLI">
+                  <option value="antigravity">Antigravity</option>
+                  <option value="pi">Pi</option>
+                </select>
+              </div>
+              <p class="work-path" id="settings-project"></p>
+              <div id="resource-list"></div>
+              <p id="resource-native" hidden></p>
+              <div id="resource-commands" class="command-links"></div>
+            </div>
+          </section>
+
+          <section class="settings-group" data-settings-panel="about" hidden>
+            <h2 class="settings-group-title">关于 Terminal Motion</h2>
+            <div class="settings-rail-card">
+              <div class="settings-item">
+                <span class="settings-item-label">Terminal Motion</span>
+                <span id="settings-app-version" class="about-version-pill mono">v--</span>
+              </div>
+              <p id="settings-app-meta" class="about-meta"></p>
+            </div>
+          </section>
+        </div>
       </div>
     </main>
   </div>
@@ -467,6 +601,9 @@
     </button>
     <button type="button" class="popover-item" role="menuitem" data-context-action="read">
       <span>阅读选区</span>
+    </button>
+    <button type="button" class="popover-item" role="menuitem" data-context-action="read-latest">
+      <span>阅读最近输出</span>
     </button>
     <div class="popover-separator" role="separator"></div>
     <button type="button" class="popover-item" role="menuitem" data-context-action="search">
@@ -498,21 +635,26 @@
 
   <!-- Anchored Popover: Live Context Usage Breakdown -->
   <div id="usage-popover" popover="auto" class="anchored-popover usage-popover" data-level="normal" aria-label="上下文用量详情">
-    <div class="usage-pop-header">
-      <div class="usage-pop-identity">
-        <span id="usage-pop-glyph" class="conv-glyph" aria-hidden="true"></span>
-        <span id="usage-pop-cli" class="usage-pop-cli"></span>
-        <span id="usage-pop-model" class="usage-model-badge mono" hidden></span>
+    <div class="usage-pop-head">
+      <div class="usage-pop-header">
+        <div class="usage-pop-identity">
+          <span id="usage-pop-glyph" class="conv-glyph" aria-hidden="true"></span>
+          <span id="usage-pop-cli" class="usage-pop-cli"></span>
+        </div>
+        <div class="usage-pop-tags">
+          <span id="usage-pop-source" class="usage-tag"></span>
+          <span id="usage-pop-estimated" class="usage-tag warn-subtle" hidden>估算上限</span>
+          <button id="usage-pin-btn" class="icon-btn mini usage-pin-btn" type="button" aria-pressed="false" aria-label="固定实时面板" title="固定到右侧实时查看">
+            <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M5.5 2.5h5l-.8 3.6 2 1.9v1H4.3V8l2-1.9-.8-3.6z"/>
+              <path d="M8 9v4.5"/>
+            </svg>
+          </button>
+        </div>
       </div>
-      <div class="usage-pop-tags">
-        <span id="usage-pop-source" class="usage-tag"></span>
-        <span id="usage-pop-estimated" class="usage-tag warn-subtle" hidden>估算上限</span>
-        <button id="usage-pin-btn" class="icon-btn mini usage-pin-btn" type="button" aria-pressed="false" aria-label="固定实时面板" title="固定到右侧实时查看">
-          <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M5.5 2.5h5l-.8 3.6 2 1.9v1H4.3V8l2-1.9-.8-3.6z"/>
-            <path d="M8 9v4.5"/>
-          </svg>
-        </button>
+      <div id="usage-pop-meta" class="usage-pop-meta" hidden>
+        <span id="usage-pop-model" class="usage-model-badge mono" hidden></span>
+        <button id="usage-pop-session" class="usage-session-chip mono" type="button" hidden></button>
       </div>
     </div>
 
@@ -527,6 +669,7 @@
       <div id="usage-pop-meter" class="usage-meter-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-label="上下文占用比例" hidden>
         <div id="usage-pop-meter-fill" class="usage-meter-fill"></div>
       </div>
+      <div id="usage-hero-breakdown" class="usage-hero-breakdown mono" hidden></div>
     </div>
 
     <div id="usage-pop-empty" class="usage-pop-empty" hidden>等待首轮对话数据</div>
@@ -611,19 +754,6 @@
       <button class="button secondary" data-close>取消</button>
       <button id="paste-confirm" class="button primary">插入终端</button>
     </footer>
-  </dialog>
-
-  <dialog id="reader-dialog" class="work-dialog" closedby="any" aria-labelledby="reader-heading">
-    <header>
-      <h2 id="reader-heading">阅读选区</h2>
-      <button class="button secondary mini" data-close>关闭</button>
-    </header>
-    <div class="reader-tools">
-      <button id="reader-smaller" class="button secondary mini" aria-label="缩小阅读字号">A−</button>
-      <button id="reader-larger" class="button secondary mini" aria-label="放大阅读字号">A+</button>
-      <button id="reader-copy" class="button secondary mini">复制原文</button>
-    </div>
-    <pre id="reader-text" tabindex="0"></pre>
   </dialog>
 
   <dialog id="confirm-close-dialog" class="work-dialog confirm-dialog" closedby="any" aria-labelledby="confirm-close-title">
@@ -741,7 +871,7 @@
         </svg>
         <input type="text" id="palette-input" class="palette-input" role="combobox" aria-controls="palette-list" aria-autocomplete="list" aria-expanded="false" placeholder="搜索项目、对话、CLI、标签或主题…" autocomplete="off" spellcheck="false" aria-label="搜索命令">
         <button type="button" id="palette-close" class="icon-btn compact" aria-label="关闭命令面板">
-          <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true">
             <path d="M4.5 4.5l7 7M11.5 4.5l-7 7"/>
           </svg>
         </button>
@@ -754,6 +884,29 @@
       </div>
     </div>
   </dialog>
+
+  <!-- Hover Glass Preview Card for Project Conversations -->
+  <aside id="conv-preview-card" class="conv-preview-card" role="dialog" aria-label="对话内容预览" hidden>
+    <header class="conv-preview-head">
+      <div class="conv-preview-identity">
+        <span id="conv-preview-glyph" class="conv-glyph" aria-hidden="true"></span>
+        <strong id="conv-preview-cli" class="conv-preview-cli"></strong>
+      </div>
+      <span id="conv-preview-meta" class="conv-preview-meta mono"></span>
+    </header>
+    <div id="conv-preview-first-wrap" class="conv-preview-block">
+      <span class="conv-preview-label">起始需求</span>
+      <p id="conv-preview-first" class="conv-preview-text"></p>
+    </div>
+    <div id="conv-preview-reply-wrap" class="conv-preview-block" hidden>
+      <span id="conv-preview-reply-label" class="conv-preview-label">最新进展</span>
+      <p id="conv-preview-reply" class="conv-preview-text is-reply"></p>
+    </div>
+    <footer class="conv-preview-actions">
+      <button type="button" id="conv-preview-open" class="button primary mini">恢复对话</button>
+      <button type="button" id="conv-preview-read" class="button secondary mini">阅读最近回答</button>
+    </footer>
+  </aside>
 
   <!-- Floating Liquid Glass Toast Stack -->
   <div id="toast-stack" class="toast-stack" role="region" aria-label="通知" aria-live="polite" aria-atomic="false"></div>

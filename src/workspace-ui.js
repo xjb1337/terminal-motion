@@ -519,7 +519,10 @@ function initWorkspaceUI() {
     }
   };
 
-  $('workspace-settings').onclick = openSettingsView;
+  $('workspace-settings').onclick = () => {
+    if (currentViewName === 'settings') setView('terminal');
+    else openSettingsView();
+  };
   if ($('resource-cli')) $('resource-cli').onchange = renderProjectResources;
 
   const notifBox = $('setting-notifications');

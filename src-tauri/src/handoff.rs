@@ -33,6 +33,46 @@ pub struct HandoffFile {
     pub omitted_count: usize,
 }
 
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LatestAnswerResponse {
+    pub cli_id: String,
+    pub cli_name: String,
+    pub content: String,
+    pub source: String,
+}
+
+fn latest_assistant_from_messages(messages: &[(Role, String)]) -> Option<String> {
+    messages
+        .iter()
+        .rev()
+        .find(|(role, text)| *role == Role::Assistant && !text.trim().is_empty())
+        .map(|(_, text)| text.trim().to_string())
+}
+
+pub fn latest_assistant_answer(
+    cache: &ContextUsageCache,
+    home_dir: &Path,
+    req: &ContextUsageRequest,
+) -> Result<LatestAnswerResponse, String> {
+    let cli_id = req.cli_id.trim().to_ascii_lowercase();
+    let cli = find_cli_def(&cli_id)
+        .filter(|_| matches!(cli_id.as_str(), "codex" | "claude" | "pi" | "antigravity"))
+        .ok_or_else(|| "当前会话不支持结构化对话读取。".to_string())?;
+    let transcript = cache
+        .transcript_path(home_dir, req)
+        .ok_or_else(|| "尚未找到结构化对话记录。".to_string())?;
+    let messages = read_messages(&cli_id, &transcript);
+    let content = latest_assistant_from_messages(&messages)
+        .ok_or_else(|| "对话记录中暂无助手回答。".to_string())?;
+    Ok(LatestAnswerResponse {
+        cli_id,
+        cli_name: cli.name.to_string(),
+        content,
+        source: "transcript".to_string(),
+    })
+}
+
 pub fn handoff_dir() -> PathBuf {
     std::env::temp_dir().join("terminal-motion-handoff")
 }
@@ -467,5 +507,21 @@ mod tests {
 
         let _ = fs::remove_file(inside);
         let _ = fs::remove_file(outside);
+    }
+
+    #[test]
+    fn extracts_latest_non_empty_assistant_answer() {
+        let messages = vec![
+            (Role::User, "hi".to_string()),
+            (Role::Assistant, "# First\n\n$E=mc^2$".to_string()),
+            (Role::User, "more".to_string()),
+            (Role::Assistant, "  ## Final Answer\n\n```rs\nfn main() {}\n```  ".to_string()),
+            (Role::Assistant, "   ".to_string()),
+        ];
+        assert_eq!(
+            latest_assistant_from_messages(&messages).as_deref(),
+            Some("## Final Answer\n\n```rs\nfn main() {}\n```")
+        );
+        assert!(latest_assistant_from_messages(&[(Role::User, "only user".to_string())]).is_none());
     }
 }
