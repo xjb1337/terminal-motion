@@ -79,6 +79,21 @@ pub fn quote_ps(value: &str) -> String {
     format!("'{}'", value.replace('\'', "''"))
 }
 
+/// `.cmd` / `.bat` files always run through cmd.exe, which re-parses arguments even when the caller
+/// quoted them (PowerShell 5.1 only quotes arguments containing whitespace).
+pub fn is_batch_file(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    lower.ends_with(".cmd") || lower.ends_with(".bat")
+}
+
+/// True when `arg` cannot change the meaning of a cmd.exe command line: no command separators,
+/// redirections, escapes, variable expansion, quotes or control characters.
+pub fn is_cmd_safe_arg(arg: &str) -> bool {
+    !arg
+        .chars()
+        .any(|c| c.is_control() || matches!(c, '&' | '|' | '<' | '>' | '^' | '%' | '!' | '"'))
+}
+
 pub fn encode_ps_command(script: &str) -> String {
     let utf16: Vec<u8> = script
         .encode_utf16()
@@ -446,6 +461,18 @@ mod tests {
             .map(|c| u16::from_le_bytes([c[0], c[1]]))
             .collect();
         assert_eq!(String::from_utf16(&units).unwrap(), "exit 0");
+    }
+
+    #[test]
+    fn detects_cmd_metacharacters() {
+        assert!(is_batch_file(r"C:\npm\pi.CMD"));
+        assert!(is_batch_file("tool.bat"));
+        assert!(!is_batch_file("tool.exe"));
+        assert!(is_cmd_safe_arg(r"C:\Program Files (x86)\a b\file.rs:12:3"));
+        assert!(is_cmd_safe_arg("01a22a86-b1f9-76b1-bd99-ab818d4f5a14"));
+        for bad in ["a&calc", "a|b", "a>b", "a<b", "a^b", "%PATH%", "!x!", "a\"b", "a\nb"] {
+            assert!(!is_cmd_safe_arg(bad), "{bad:?} should be rejected");
+        }
     }
 
     #[test]

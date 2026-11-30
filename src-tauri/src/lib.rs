@@ -14,8 +14,9 @@ use context_usage::{
     ContextUsageCache, ContextUsageRequest, ContextUsageSnapshot, ContextUsageWatcher,
 };
 use env::{
-    encode_ps_command, find_cli, home_dir, is_directory, powershell_exe, quote_ps,
-    read_cli_version, system_root, EnvCache, ShellSummary, ShellsResponse, CREATE_NO_WINDOW,
+    encode_ps_command, find_cli, home_dir, is_batch_file, is_cmd_safe_arg, is_directory,
+    powershell_exe, quote_ps, read_cli_version, system_root, EnvCache, ShellSummary,
+    ShellsResponse, CREATE_NO_WINDOW,
 };
 use history::{read_git_branch, scan_all_history, HistoryResponse};
 use pty::{SessionManager, StartRequest};
@@ -608,8 +609,22 @@ fn shell_open_target(_target: &str) -> Result<(), String> {
     Err("当前系统暂不支持此操作".to_string())
 }
 
+/// File types that Windows runs (or hands to a script host) instead of just displaying.
+/// Paths printed by terminal programs are untrusted, so these are only revealed in Explorer.
+fn is_executable_like(path: &Path) -> bool {
+    const RISKY: &[&str] = &[
+        "exe", "com", "scr", "pif", "cpl", "msi", "msp", "msc", "bat", "cmd", "ps1", "psm1",
+        "vbs", "vbe", "js", "jse", "wsf", "wsh", "hta", "lnk", "url", "reg", "inf", "jar",
+        "scf", "application", "appref-ms", "settingcontent-ms", "library-ms", "search-ms",
+        "diagcab", "appx", "appxbundle", "msix", "msixbundle",
+    ];
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| RISKY.iter().any(|risky| ext.eq_ignore_ascii_case(risky)))
+}
+
 #[cfg(windows)]
-fn open_in_explorer(path: &Path) -> Result<(), String> {
+fn explorer_command() -> std::process::Command {
     let explorer = PathBuf::from(system_root()).join("explorer.exe");
     let program = if explorer.is_file() {
         explorer.to_string_lossy().into_owned()
@@ -617,18 +632,44 @@ fn open_in_explorer(path: &Path) -> Result<(), String> {
         "explorer.exe".to_string()
     };
     let mut cmd = std::process::Command::new(program);
-    cmd.arg(path)
-        .stdin(Stdio::null())
+    cmd.stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .creation_flags(CREATE_NO_WINDOW);
+    cmd
+}
+
+#[cfg(windows)]
+fn open_in_explorer(path: &Path) -> Result<(), String> {
+    let mut cmd = explorer_command();
+    cmd.arg(path);
     cmd.spawn()
         .map(|_| ())
         .map_err(|_| "无法在资源管理器中打开目录".to_string())
 }
 
+/// Opens Explorer with `path` selected, without running it.
+#[cfg(windows)]
+fn reveal_in_explorer(path: &Path) -> Result<(), String> {
+    let text = path.to_string_lossy();
+    if text.contains('"') {
+        return Err("路径无效".to_string());
+    }
+    let mut cmd = explorer_command();
+    // Explorer parses `/select,"path"` itself; std's quoting would wrap the whole switch.
+    cmd.raw_arg(format!("/select,\"{text}\""));
+    cmd.spawn()
+        .map(|_| ())
+        .map_err(|_| "无法在资源管理器中定位文件".to_string())
+}
+
 #[cfg(not(windows))]
 fn open_in_explorer(_path: &Path) -> Result<(), String> {
+    Err("当前系统暂不支持此操作".to_string())
+}
+
+#[cfg(not(windows))]
+fn reveal_in_explorer(_path: &Path) -> Result<(), String> {
     Err("当前系统暂不支持此操作".to_string())
 }
 
@@ -638,6 +679,10 @@ fn open_in_editor(
     env: &HashMap<String, String>,
 ) -> Result<(), String> {
     let is_exe = editor_path.to_ascii_lowercase().ends_with(".exe");
+    if is_batch_file(editor_path) && !is_cmd_safe_arg(location) {
+        // cursor.cmd / code.cmd go through cmd.exe, which would interpret `&`, `%` etc. in the path.
+        return Err("路径包含 cmd 特殊字符".to_string());
+    }
     let mut cmd = if is_exe {
         let mut c = std::process::Command::new(editor_path);
         c.args(["-g", location]);
@@ -745,14 +790,22 @@ async fn motion_open_target(
             }
         }
 
-        let target_file = resolved_str.clone();
-        let opened = tokio::task::spawn_blocking(move || shell_open_target(&target_file))
-            .await
-            .map_err(|_| "无法打开文件".to_string())?;
+        let target_file = resolved.clone();
+        let reveal_only = is_executable_like(&resolved);
+        let opened = tokio::task::spawn_blocking(move || {
+            if reveal_only {
+                reveal_in_explorer(&target_file)
+            } else {
+                shell_open_target(&target_file.to_string_lossy())
+            }
+        })
+        .await
+        .map_err(|_| "无法打开文件".to_string())?;
         return match opened {
             Ok(()) => Ok(json!({
                 "ok": true,
-                "openedWith": "system",
+                "openedWith": if reveal_only { "explorer" } else { "system" },
+                "revealed": reveal_only,
                 "path": resolved_str
             })),
             Err(error) => Ok(json!({ "ok": false, "error": error })),
@@ -883,6 +936,22 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn flags_executable_like_files() {
+        for risky in ["a.exe", "b.CMD", "c.bat", "d.ps1", "e.lnk", "f.hta", "g.vbs", "h.url", "i.msi"] {
+            assert!(is_executable_like(Path::new(risky)), "{risky}");
+        }
+        for safe in ["lib.rs", "README.md", "image.png", "data.json", "noext"] {
+            assert!(!is_executable_like(Path::new(safe)), "{safe}");
+        }
+    }
+
+    #[test]
+    fn editor_cmd_shim_rejects_metacharacter_paths() {
+        let env = HashMap::new();
+        assert!(open_in_editor(r"C:\bin\code.cmd", r"C:\R&D\a.rs:1", &env).is_err());
+    }
 
     #[test]
     fn validates_http_urls_strictly() {

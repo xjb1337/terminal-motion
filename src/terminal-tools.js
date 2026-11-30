@@ -907,7 +907,9 @@ const bindTerminalLinks = (() => {
         window.showMotionToast?.(res?.error || '无法打开目标', { tone: 'warning' });
         return;
       }
-      if (res.openedWith === 'cursor' || res.openedWith === 'code') {
+      if (res.revealed) {
+        window.showMotionToast?.('可执行文件不会直接运行，已在资源管理器中定位', { tone: 'info', duration: 2600 });
+      } else if (res.openedWith === 'cursor' || res.openedWith === 'code') {
         window.showMotionToast?.(
           `已用 ${res.openedWith === 'cursor' ? 'Cursor' : 'VS Code'} 打开`,
           { tone: 'info', duration: 1800 },

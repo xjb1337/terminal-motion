@@ -1,8 +1,9 @@
-use crate::cli_catalog::{build_launch_args, find_cli_def};
+use crate::cli_catalog::{build_launch_args, find_cli_def, validate_resume_id};
 use crate::clipboard::{read_clipboard_into_session, SessionImageState};
 use crate::conpty::{spawn_conpty, ConPtyKiller, PseudoConsoleHandle};
 use crate::env::{
-    encode_ps_command, find_cli, home_dir, is_directory, powershell_exe, quote_ps, EnvCache,
+    encode_ps_command, find_cli, home_dir, is_batch_file, is_cmd_safe_arg, is_directory,
+    powershell_exe, quote_ps, EnvCache,
 };
 use crate::history::read_git_branch;
 use regex::Regex;
@@ -317,10 +318,19 @@ impl SessionManager {
                     "error": format!("未检测到 {}，可在启动台查看安装信息。", cli.command)
                 });
             };
+            let resume_id = match req.resume_id.as_deref().map(str::trim) {
+                Some(raw) if !raw.is_empty() && req.mode.as_deref() == Some("resume") => {
+                    match validate_resume_id(&req.target, raw, std::path::Path::new(&home_dir())) {
+                        Some(valid) => Some(valid),
+                        None => return json!({ "error": "会话记录无效或已删除，请刷新历史记录后重试。" }),
+                    }
+                }
+                _ => None,
+            };
             let mut cli_args = build_launch_args(
                 &req.target,
                 req.mode.as_deref(),
-                req.resume_id.as_deref(),
+                resume_id.as_deref(),
             );
             if req.target == "pi" || req.target == "antigravity" {
                 if let Some(model) = req.model.as_deref().filter(|s| !s.is_empty()) {
@@ -355,6 +365,9 @@ impl SessionManager {
                 executable = file;
                 args = cli_args;
             } else {
+                if is_batch_file(&file) && !cli_args.iter().all(|a| is_cmd_safe_arg(a)) {
+                    return json!({ "error": "启动参数包含 cmd 特殊字符，已拒绝启动。" });
+                }
                 let arg_part = if cli_args.is_empty() {
                     String::new()
                 } else {
