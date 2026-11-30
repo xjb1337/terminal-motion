@@ -1,8 +1,9 @@
 <!doctype html>
-<html lang="zh-CN" data-theme="graphite" data-theme-mode="dark">
+<html lang="zh-CN" data-theme="graphite" data-theme-mode="dark" data-material="glass">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data:; connect-src ipc: http://ipc.localhost; object-src 'none'; base-uri 'none'">
   <title>Terminal Motion</title>
   <link rel="preload" href="fonts/SymbolsNerdFontMono-Regular.ttf" as="font" type="font/ttf" crossorigin>
@@ -16,6 +17,7 @@
   <script defer src="command-palette.js"></script>
   <script defer src="workspace-ui.js"></script>
   <script defer src="terminal-tools.js"></script>
+  <script defer src="context-usage.js"></script>
   <script defer src="renderer.js"></script>
 </head>
 <body>
@@ -101,6 +103,7 @@
 
       <section id="project-tree" class="project-tree" aria-label="项目与对话列表"></section>
     </aside>
+    <div id="sidebar-resizer" class="sidebar-resizer" role="separator" aria-orientation="vertical" aria-label="调整侧栏宽度" tabindex="0"></div>
 
     <main id="terminal" class="terminal-view">
       <div class="terminal-header">
@@ -175,9 +178,10 @@
         </div>
 
         <div id="terminals" class="terminals"></div>
+        <aside id="usage-dock-host" class="usage-dock-host" aria-label="实时上下文面板" hidden></aside>
 
         <div id="terminal-empty" class="terminal-empty">
-          <div class="empty-card">
+          <div class="empty-card glass-sheen">
             <div class="empty-project-row">
               <span class="empty-folder-badge" aria-hidden="true">
                 <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
@@ -206,7 +210,13 @@
       <footer class="terminal-statusbar" aria-label="终端状态栏">
         <div class="statusbar-left">
           <span id="status-target" class="status-item status-session" hidden></span>
-          <button id="usage-button" class="button ghost mini" type="button" hidden>上下文</button>
+          <button id="usage-button" class="usage-capsule" type="button" popovertarget="usage-popover" aria-expanded="false" aria-controls="usage-popover" data-level="normal" data-live="false" hidden>
+            <span id="usage-live-dot" class="usage-live-dot" aria-hidden="true"></span>
+            <span id="usage-pill-track" class="usage-pill-track" aria-hidden="true" hidden>
+              <span id="usage-pill-fill" class="usage-pill-fill"></span>
+            </span>
+            <span id="usage-pill-text" class="usage-pill-text mono">上下文 · --</span>
+          </button>
         </div>
         <div class="statusbar-right">
           <span id="status-dims" class="status-item mono" hidden></span>
@@ -248,16 +258,20 @@
       <div class="settings-content">
         <h1 id="settings-heading">设置</h1>
 
-        <section class="settings-section settings-section-head">
+        <section class="settings-section settings-section-head glass-sheen">
           <h2>默认项目目录</h2>
           <button id="settings-parent" type="button" class="button secondary"></button>
         </section>
 
-        <section class="settings-section">
+        <section class="settings-section glass-sheen">
           <h2>外观与终端</h2>
           <div class="settings-field">
             <span class="settings-field-label">主题</span>
             <div id="theme-list" class="theme-grid settings-theme-grid"></div>
+          </div>
+          <div class="settings-section-head">
+            <span class="settings-field-label">界面材质</span>
+            <div id="material-list" class="segmented settings-segmented" role="group" aria-label="界面材质"></div>
           </div>
           <div class="settings-section-head">
             <label for="terminal-font">等宽字体</label>
@@ -288,7 +302,7 @@
           <div id="font-preview" aria-label="终端预览，包含中文、框线和 Git 分支图标"></div>
         </section>
 
-        <section class="settings-section">
+        <section class="settings-section glass-sheen">
           <h2>交互与通知</h2>
           <label class="settings-toggle-row">
             <span>桌面通知</span>
@@ -304,12 +318,12 @@
           </label>
         </section>
 
-        <section class="settings-section">
+        <section class="settings-section glass-sheen">
           <h2>CLI 版本</h2>
           <div id="versions-list"></div>
         </section>
 
-        <section class="settings-section">
+        <section class="settings-section glass-sheen">
           <div class="settings-section-head">
             <h2>项目资源</h2>
             <select id="resource-cli" aria-label="资源所属 CLI">
@@ -358,6 +372,66 @@
       <span>新建终端</span>
       <kbd class="keycap">Ctrl⇧T</kbd>
     </button>
+  </div>
+
+  <!-- Session Tab Context Menu -->
+  <div id="tab-context-menu" popover="auto" class="anchored-popover context-menu" role="menu" aria-label="会话标签操作">
+    <button type="button" class="popover-item" role="menuitem" data-tab-action="rename"><span>重命名</span></button>
+    <button type="button" class="popover-item" role="menuitem" data-tab-action="restart"><span>重启会话</span></button>
+    <button type="button" class="popover-item" role="menuitem" data-tab-action="copy-cwd"><span>复制工作目录</span></button>
+    <div class="popover-separator" role="separator"></div>
+    <button type="button" class="popover-item" role="menuitem" data-tab-action="close-others"><span>关闭其他标签</span></button>
+    <button type="button" class="popover-item" role="menuitem" data-tab-action="close"><span>关闭标签</span></button>
+  </div>
+
+  <!-- Anchored Popover: Live Context Usage Breakdown -->
+  <div id="usage-popover" popover="auto" class="anchored-popover usage-popover" data-level="normal" aria-label="上下文用量详情">
+    <div class="usage-pop-header">
+      <div class="usage-pop-identity">
+        <span id="usage-pop-glyph" class="conv-glyph" aria-hidden="true"></span>
+        <span id="usage-pop-cli" class="usage-pop-cli"></span>
+        <span id="usage-pop-model" class="usage-model-badge mono" hidden></span>
+      </div>
+      <div class="usage-pop-tags">
+        <span id="usage-pop-source" class="usage-tag"></span>
+        <span id="usage-pop-estimated" class="usage-tag warn-subtle" hidden>估算上限</span>
+        <button id="usage-pin-btn" class="icon-btn mini usage-pin-btn" type="button" aria-pressed="false" aria-label="固定实时面板" title="固定到右侧实时查看">
+          <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M5.5 2.5h5l-.8 3.6 2 1.9v1H4.3V8l2-1.9-.8-3.6z"/>
+            <path d="M8 9v4.5"/>
+          </svg>
+        </button>
+      </div>
+    </div>
+
+    <div class="usage-pop-hero">
+      <div class="usage-hero-row">
+        <span id="usage-pop-percent" class="usage-hero-percent mono">--</span>
+        <div class="usage-hero-counts">
+          <span id="usage-pop-ratio" class="usage-hero-ratio mono">-- / --</span>
+          <span id="usage-pop-remaining" class="usage-hero-remaining" hidden></span>
+        </div>
+      </div>
+      <div id="usage-pop-meter" class="usage-meter-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-label="上下文占用比例" hidden>
+        <div id="usage-pop-meter-fill" class="usage-meter-fill"></div>
+      </div>
+    </div>
+
+    <div id="usage-pop-empty" class="usage-pop-empty" hidden>等待首轮对话数据</div>
+
+    <div id="usage-pop-metrics" class="usage-pop-metrics" hidden></div>
+
+    <div id="usage-pop-ratelimit" class="usage-ratelimit" hidden>
+      <div class="usage-ratelimit-head">
+        <span class="usage-metric-label">限额进度</span>
+        <span id="usage-ratelimit-value" class="usage-ratelimit-value mono"></span>
+      </div>
+      <div class="usage-meter-track compact" aria-hidden="true">
+        <div id="usage-ratelimit-fill" class="usage-meter-fill"></div>
+      </div>
+    </div>
+
+    <div id="usage-pop-actions" class="usage-pop-footer"></div>
   </div>
 
   <!-- Legacy selection tools popover preserved for compatibility -->
@@ -440,15 +514,6 @@
     <pre id="reader-text" tabindex="0"></pre>
   </dialog>
 
-  <dialog id="usage-dialog" class="work-dialog" closedby="any" aria-labelledby="usage-heading">
-    <header>
-      <h2 id="usage-heading">上下文用量</h2>
-      <button class="button secondary mini" data-close>关闭</button>
-    </header>
-    <p id="usage-info"></p>
-    <div id="usage-command" class="command-links"></div>
-  </dialog>
-
   <dialog id="confirm-close-dialog" class="work-dialog confirm-dialog" closedby="any" aria-labelledby="confirm-close-title">
     <h2 id="confirm-close-title">关闭运行中的会话？</h2>
     <p id="confirm-close-message"></p>
@@ -481,5 +546,8 @@
       </div>
     </div>
   </dialog>
+
+  <!-- Floating Liquid Glass Toast Stack -->
+  <div id="toast-stack" class="toast-stack" role="region" aria-label="通知" aria-live="polite" aria-atomic="false"></div>
 </body>
 </html>

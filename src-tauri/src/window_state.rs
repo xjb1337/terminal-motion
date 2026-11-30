@@ -101,6 +101,76 @@ pub fn apply_windows_theme(window: &tauri::WebviewWindow, dark: bool) {
 pub fn apply_windows_theme(_window: &tauri::WebviewWindow, _dark: bool) {}
 
 #[cfg(windows)]
+pub fn apply_windows_backdrop(window: &tauri::WebviewWindow, glass: bool) -> bool {
+    use windows_sys::Win32::Graphics::Dwm::{
+        DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMSBT_MAINWINDOW, DWMSBT_NONE,
+        DWMWA_SYSTEMBACKDROP_TYPE,
+    };
+    use windows_sys::Win32::UI::Controls::MARGINS;
+
+    let Ok(hwnd) = window.hwnd() else {
+        return false;
+    };
+    let hwnd = hwnd.0;
+
+    if glass {
+        let extend = MARGINS {
+            cxLeftWidth: -1,
+            cxRightWidth: -1,
+            cyTopHeight: -1,
+            cyBottomHeight: -1,
+        };
+        let reset = MARGINS {
+            cxLeftWidth: 0,
+            cxRightWidth: 0,
+            cyTopHeight: 0,
+            cyBottomHeight: 0,
+        };
+        let backdrop: i32 = DWMSBT_MAINWINDOW;
+        unsafe {
+            let hr_margins = DwmExtendFrameIntoClientArea(hwnd, &extend);
+            if hr_margins != 0 {
+                return false;
+            }
+            let hr_backdrop = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_SYSTEMBACKDROP_TYPE as u32,
+                (&backdrop as *const i32).cast(),
+                std::mem::size_of::<i32>() as u32,
+            );
+            if hr_backdrop != 0 {
+                let _ = DwmExtendFrameIntoClientArea(hwnd, &reset);
+                return false;
+            }
+        }
+        true
+    } else {
+        let backdrop: i32 = DWMSBT_NONE;
+        let reset = MARGINS {
+            cxLeftWidth: 0,
+            cxRightWidth: 0,
+            cyTopHeight: 0,
+            cyBottomHeight: 0,
+        };
+        unsafe {
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_SYSTEMBACKDROP_TYPE as u32,
+                (&backdrop as *const i32).cast(),
+                std::mem::size_of::<i32>() as u32,
+            );
+            let _ = DwmExtendFrameIntoClientArea(hwnd, &reset);
+        }
+        false
+    }
+}
+
+#[cfg(not(windows))]
+pub fn apply_windows_backdrop(_window: &tauri::WebviewWindow, _glass: bool) -> bool {
+    false
+}
+
+#[cfg(windows)]
 pub fn apply_windows_styling(window: &tauri::WebviewWindow) {
     use windows_sys::Win32::Graphics::Dwm::{
         DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
@@ -119,6 +189,7 @@ pub fn apply_windows_styling(window: &tauri::WebviewWindow) {
             );
         }
     }
+    let _ = apply_windows_backdrop(window, true);
 }
 
 #[cfg(not(windows))]

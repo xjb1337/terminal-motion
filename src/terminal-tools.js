@@ -383,8 +383,661 @@ function openTerminalContextMenu(session, event, selection) {
   };
 }
 
+const bindTerminalLinks = (() => {
+  const MAX_WRAPPED_LINES = 8;
+  const MAX_LINE_CHARS = 2400;
+  const MAX_LINE_NUMBER = 1000000;
+  const MAX_COL_NUMBER = 100000;
+
+  const KNOWN_FILE_EXTENSIONS = new Set([
+    'js', 'mjs', 'cjs', 'jsx', 'ts', 'mts', 'cts', 'tsx',
+    'rs', 'py', 'pyw', 'go', 'java', 'kt', 'kts', 'c', 'h', 'cc', 'cpp', 'cxx', 'hpp', 'hh',
+    'cs', 'rb', 'php', 'swift', 'scala', 'zig', 'lua', 'dart', 'ex', 'exs', 'erl', 'hs', 'ml', 'r', 'jl', 'pl', 'pm',
+    'sh', 'bash', 'zsh', 'fish', 'ps1', 'psm1', 'bat', 'cmd',
+    'html', 'htm', 'css', 'scss', 'sass', 'less', 'vue', 'svelte', 'astro', 'svg', 'wasm',
+    'json', 'jsonc', 'json5', 'toml', 'yaml', 'yml', 'xml', 'ini', 'cfg', 'conf', 'env', 'properties',
+    'md', 'mdx', 'markdown', 'txt', 'rst', 'csv', 'tsv', 'lock', 'log', 'diff', 'patch',
+    'sql', 'graphql', 'gql', 'proto', 'prisma', 'tf', 'tfvars', 'hcl',
+    'cmake', 'gradle', 'sln', 'csproj', 'vcxproj', 'plist',
+    'png', 'jpg', 'jpeg', 'gif', 'webp', 'ico', 'bmp', 'pdf', 'zip', 'tar', 'gz', 'tgz', '7z', 'mp4',
+  ]);
+
+  const KNOWN_ROOT_FILES = new Set([
+    'readme', 'license', 'licence', 'changelog', 'makefile', 'dockerfile', 'procfile', 'justfile', 'vagrantfile',
+    '.gitignore', '.gitattributes', '.dockerignore', '.editorconfig',
+    '.env', '.env.local', '.env.example', '.env.development', '.env.production',
+    '.npmrc', '.nvmrc', '.prettierrc', '.eslintrc', '.babelrc',
+  ]);
+
+  const URL_REGEX = /\bhttps?:\/\/[^\s<>"'`\x00-\x1f\x7f\u3000-\u303f\uff00-\uffef]+/gi;
+  const GENERIC_URI_REGEX = /\b[A-Za-z][A-Za-z0-9+.-]{1,15}:\/\/[^\s<>"'`\x00-\x1f\x7f\u3000-\u303f\uff00-\uffef]+/g;
+  const GIT_SCP_REGEX = /\b[A-Za-z0-9._-]+@[A-Za-z0-9._-]+:[^\s<>"'`\x00-\x1f\x7f\u3000-\u303f\uff00-\uffef]+/g;
+  const QUOTED_WIN_PATH_REGEX = /"([A-Za-z]:[\\/][^"<>|?*\x00-\x1f\r\n]+)"/g;
+  const WIN_PATH_REGEX = /[A-Za-z]:[\\/][^\s"'`<>|?*\x00-\x1f\x7f\u3000-\u303f\uff00-\uffef]+/g;
+  const REL_PATH_REGEX = /(?:\.\.?[\\/])+[^\s"'`<>|?*\x00-\x1f\x7f\u3000-\u303f\uff00-\uffef]+|[A-Za-z0-9_.\-\u4e00-\u9fff@][^\s"'`<>|?*\x00-\x1f\x7f\u3000-\u303f\uff00-\uffef]*[\\/][^\s"'`<>|?*\x00-\x1f\x7f\u3000-\u303f\uff00-\uffef]+/g;
+  const BARE_FILE_REGEX = /[A-Za-z0-9_.\-\u4e00-\u9fff]+(?::\d+(?::\d+)?|\(\d+(?:,\s*\d+)?\))?/g;
+
+  const URL_TRAILING_PUNCT = /[.,;:!?'"`]+$/;
+  const PATH_TRAILING_PUNCT = /[.,;:!?'"`]+$/;
+  const VALID_HTTP_HOST = /^https?:\/\/(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*|\[[0-9a-fA-F:]+\])(?::\d{1,5})?(?:[/?#].*)?$/i;
+
+  let tooltipEl = null;
+  let activeHover = null;
+  let ctrlKeyHeld = false;
+  let modifierListenersBound = false;
+
+  function getTooltipEl() {
+    if (tooltipEl && tooltipEl.isConnected) return tooltipEl;
+    const existing = document.querySelector('.terminal-link-tooltip');
+    if (existing) {
+      tooltipEl = existing;
+      return existing;
+    }
+    const el = document.createElement('div');
+    el.className = 'terminal-link-tooltip';
+    el.setAttribute('role', 'tooltip');
+    el.hidden = true;
+    document.body.append(el);
+    tooltipEl = el;
+    return el;
+  }
+
+  function positionTooltip(el, event) {
+    if (!el || !event || typeof event.clientX !== 'number' || typeof event.clientY !== 'number') return;
+    const rect = el.getBoundingClientRect();
+    const width = rect.width || 136;
+    const height = rect.height || 26;
+    const margin = 8;
+    const maxLeft = Math.max(margin, window.innerWidth - width - margin);
+    const maxTop = Math.max(margin, window.innerHeight - height - margin);
+
+    let left = event.clientX + 12;
+    let top = event.clientY - height - 10;
+    if (top < margin) top = event.clientY + 18;
+
+    el.style.left = Math.round(Math.max(margin, Math.min(left, maxLeft))) + 'px';
+    el.style.top = Math.round(Math.max(margin, Math.min(top, maxTop))) + 'px';
+  }
+
+  function syncActiveHoverCursor() {
+    if (!activeHover) return;
+    const { session, link } = activeHover;
+    if (session.disposed) {
+      clearActiveHover(session);
+      return;
+    }
+    if (link.decorations) {
+      try { link.decorations.pointerCursor = ctrlKeyHeld; } catch { /* ignore */ }
+    }
+    if (tooltipEl && !tooltipEl.hidden) {
+      tooltipEl.dataset.armed = String(ctrlKeyHeld);
+    }
+  }
+
+  function showTooltip(session, link, event, kind) {
+    const el = getTooltipEl();
+    el.textContent = kind === 'url' ? 'Ctrl+点击 打开链接' : 'Ctrl+点击 跳转文件';
+    el.dataset.armed = String(ctrlKeyHeld);
+    el.hidden = false;
+    positionTooltip(el, event);
+    activeHover = { session, link };
+  }
+
+  function hideTooltip(session) {
+    if (session && activeHover && activeHover.session !== session) return;
+    if (tooltipEl) tooltipEl.hidden = true;
+  }
+
+  function clearActiveHover(session) {
+    if (session && activeHover && activeHover.session !== session) return;
+    activeHover = null;
+    if (tooltipEl) tooltipEl.hidden = true;
+  }
+
+  function ensureModifierListeners() {
+    if (modifierListenersBound) return;
+    modifierListenersBound = true;
+
+    const updateModifier = (next) => {
+      if (ctrlKeyHeld === next) return;
+      ctrlKeyHeld = next;
+      syncActiveHoverCursor();
+    };
+
+    window.addEventListener('keydown', (event) => {
+      if (event.key === 'Control' || event.key === 'Meta' || event.ctrlKey || event.metaKey) {
+        updateModifier(Boolean(event.ctrlKey || event.metaKey));
+      }
+    }, true);
+    window.addEventListener('keyup', (event) => {
+      if (event.key === 'Control' || event.key === 'Meta' || (!event.ctrlKey && !event.metaKey)) {
+        updateModifier(Boolean(event.ctrlKey || event.metaKey));
+      }
+    }, true);
+    window.addEventListener('blur', () => {
+      ctrlKeyHeld = false;
+      clearActiveHover();
+    });
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) {
+        ctrlKeyHeld = false;
+        clearActiveHover();
+      }
+    });
+  }
+
+  function countChar(str, ch) {
+    let count = 0;
+    for (let i = 0; i < str.length; i += 1) {
+      if (str[i] === ch) count += 1;
+    }
+    return count;
+  }
+
+  function trimBalancedClosing(raw, trailingPunctRegex) {
+    let value = raw;
+    while (value.length > 0) {
+      const stripped = value.replace(trailingPunctRegex, '');
+      if (stripped.length !== value.length) {
+        value = stripped;
+        continue;
+      }
+      const last = value[value.length - 1];
+      if (last === ')' && countChar(value, ')') > countChar(value, '(')) {
+        value = value.slice(0, -1);
+        continue;
+      }
+      if (last === ']' && countChar(value, ']') > countChar(value, '[')) {
+        value = value.slice(0, -1);
+        continue;
+      }
+      if (last === '}' && countChar(value, '}') > countChar(value, '{')) {
+        value = value.slice(0, -1);
+        continue;
+      }
+      break;
+    }
+    return value;
+  }
+
+  function extendSpacedParenLocation(text, start, end) {
+    const slice = text.slice(start, end);
+    if (!/\(\d+,$/.test(slice)) return end;
+    const rest = text.slice(end).match(/^\s+\d+\)/);
+    return rest ? end + rest[0].length : end;
+  }
+
+  function parsePathLocation(token) {
+    let match = token.match(/:(\d+):(\d+)$/);
+    if (match) {
+      const line = Number(match[1]);
+      const col = Number(match[2]);
+      const filePath = token.slice(0, match.index);
+      if (filePath && !/^[A-Za-z]:$/.test(filePath) && line >= 1 && line <= MAX_LINE_NUMBER && col >= 1 && col <= MAX_COL_NUMBER) {
+        return { filePath, line, col };
+      }
+    }
+    match = token.match(/:(\d+)$/);
+    if (match) {
+      const line = Number(match[1]);
+      const filePath = token.slice(0, match.index);
+      if (filePath && !/^[A-Za-z]:$/.test(filePath) && line >= 1 && line <= MAX_LINE_NUMBER) {
+        return { filePath, line, col: undefined };
+      }
+    }
+    match = token.match(/\((\d+),\s*(\d+)\)$/);
+    if (match) {
+      const line = Number(match[1]);
+      const col = Number(match[2]);
+      const filePath = token.slice(0, match.index);
+      if (filePath && line >= 1 && line <= MAX_LINE_NUMBER && col >= 1 && col <= MAX_COL_NUMBER) {
+        return { filePath, line, col };
+      }
+    }
+    match = token.match(/\((\d+)\)$/);
+    if (match) {
+      const line = Number(match[1]);
+      const filePath = token.slice(0, match.index);
+      if (filePath && line >= 1 && line <= MAX_LINE_NUMBER) {
+        return { filePath, line, col: undefined };
+      }
+    }
+    return { filePath: token, line: undefined, col: undefined };
+  }
+
+  function hasFileExtension(name, strictKnown = false) {
+    const dot = name.lastIndexOf('.');
+    if (dot <= 0 || dot >= name.length - 1) return false;
+    const ext = name.slice(dot + 1).toLowerCase();
+    if (strictKnown) return KNOWN_FILE_EXTENSIONS.has(ext);
+    return KNOWN_FILE_EXTENSIONS.has(ext) || /^[a-z][a-z0-9]{0,7}$/.test(ext);
+  }
+
+  function isKnownRootFile(name) {
+    return KNOWN_ROOT_FILES.has(name.toLowerCase());
+  }
+
+  function isValidRelativePath(filePath, hasLocation) {
+    if (!filePath || filePath.includes('://')) return false;
+    const anchored = /^\.\.?[\\/]/.test(filePath);
+    if (anchored) {
+      const rest = filePath.replace(/^(?:\.\.?[\\/])+/, '');
+      return rest.length > 0 && !/^[\\/]+$/.test(rest);
+    }
+    if (filePath.startsWith('/') || filePath.startsWith('\\')) return false;
+    const segments = filePath.split(/[\\/]/).filter(Boolean);
+    if (segments.length < 2) return false;
+    if (segments.every((seg) => /^\d+$/.test(seg))) return false;
+    const base = segments[segments.length - 1];
+    if (!base || base === '.' || base === '..') return false;
+    if (hasLocation) return true;
+    return hasFileExtension(base, false) || isKnownRootFile(base);
+  }
+
+  function isValidBareFilename(filePath) {
+    if (!filePath || filePath.includes('/') || filePath.includes('\\')) return false;
+    const lower = filePath.toLowerCase();
+    if (lower === 'console.log') return false;
+    if (isKnownRootFile(filePath)) return true;
+    return hasFileExtension(filePath, true);
+  }
+
+  function overlapsAny(spans, start, end) {
+    for (let i = 0; i < spans.length; i += 1) {
+      if (start < spans[i][1] && end > spans[i][0]) return true;
+    }
+    return false;
+  }
+
+  function isPathStartBoundary(ch) {
+    if (!ch) return true;
+    return /[\s([{"'`,;=>:|+\u3000-\u303f\uff00-\uffef]/.test(ch);
+  }
+
+  function isBareFileStartBoundary(ch) {
+    if (!ch) return true;
+    return /[\s([{"'`,;=>:|\u3000-\u303f\uff00-\uffef]/.test(ch);
+  }
+
+  function extractTerminalLinks(text) {
+    if (!text || (!text.includes('.') && !text.includes('/') && !text.includes('\\') && !text.includes(':'))) {
+      return [];
+    }
+
+    const links = [];
+    const occupied = [];
+    let match;
+
+    // 1. HTTP / HTTPS URLs
+    URL_REGEX.lastIndex = 0;
+    while ((match = URL_REGEX.exec(text)) !== null) {
+      const raw = match[0];
+      const cleaned = trimBalancedClosing(raw, URL_TRAILING_PUNCT);
+      if (!cleaned || !VALID_HTTP_HOST.test(cleaned)) continue;
+      const start = match.index;
+      const end = start + cleaned.length;
+      occupied.push([start, end]);
+      links.push({
+        start,
+        end,
+        text: cleaned,
+        kind: 'url',
+        target: cleaned,
+      });
+    }
+
+    // Reserve non-HTTP URI schemes and SCP-style git URLs so path matchers do not partially match them
+    GENERIC_URI_REGEX.lastIndex = 0;
+    while ((match = GENERIC_URI_REGEX.exec(text)) !== null) {
+      const start = match.index;
+      const end = start + match[0].length;
+      if (!overlapsAny(occupied, start, end)) {
+        occupied.push([start, end]);
+      }
+    }
+    GIT_SCP_REGEX.lastIndex = 0;
+    while ((match = GIT_SCP_REGEX.exec(text)) !== null) {
+      const start = match.index;
+      const end = start + match[0].length;
+      if (!overlapsAny(occupied, start, end)) {
+        occupied.push([start, end]);
+      }
+    }
+
+    // 2. Quoted Windows absolute paths (supports spaces inside quotes)
+    QUOTED_WIN_PATH_REGEX.lastIndex = 0;
+    while ((match = QUOTED_WIN_PATH_REGEX.exec(text)) !== null) {
+      const inner = match[1];
+      const start = match.index + 1;
+      const end = start + inner.length;
+      if (overlapsAny(occupied, start, end)) continue;
+      const trimmed = trimBalancedClosing(inner, PATH_TRAILING_PUNCT);
+      if (!trimmed || trimmed.length <= 3) continue;
+      const parsed = parsePathLocation(trimmed);
+      if (!parsed.filePath || parsed.filePath.length <= 3) continue;
+      const finalEnd = start + trimmed.length;
+      occupied.push([start, finalEnd]);
+      links.push({
+        start,
+        end: finalEnd,
+        text: trimmed,
+        kind: 'file',
+        target: parsed.filePath,
+        line: parsed.line,
+        col: parsed.col,
+      });
+    }
+
+    // 3. Unquoted Windows absolute paths
+    WIN_PATH_REGEX.lastIndex = 0;
+    while ((match = WIN_PATH_REGEX.exec(text)) !== null) {
+      const start = match.index;
+      const prevCh = start > 0 ? text[start - 1] : '';
+      if (prevCh && /[A-Za-z0-9_/@\\]/.test(prevCh)) continue;
+      const rawEnd = extendSpacedParenLocation(text, start, start + match[0].length);
+      const raw = text.slice(start, rawEnd);
+      const cleaned = trimBalancedClosing(raw, PATH_TRAILING_PUNCT);
+      if (!cleaned || cleaned.length <= 3) continue;
+      const end = start + cleaned.length;
+      if (overlapsAny(occupied, start, end)) continue;
+      const parsed = parsePathLocation(cleaned);
+      if (!parsed.filePath || parsed.filePath.length <= 3) continue;
+      occupied.push([start, end]);
+      links.push({
+        start,
+        end,
+        text: cleaned,
+        kind: 'file',
+        target: parsed.filePath,
+        line: parsed.line,
+        col: parsed.col,
+      });
+    }
+
+    // 4. Relative paths with '/' or '\'
+    REL_PATH_REGEX.lastIndex = 0;
+    while ((match = REL_PATH_REGEX.exec(text)) !== null) {
+      const start = match.index;
+      const prevCh = start > 0 ? text[start - 1] : '';
+      if (!isPathStartBoundary(prevCh)) continue;
+      const rawEnd = extendSpacedParenLocation(text, start, start + match[0].length);
+      const raw = text.slice(start, rawEnd);
+      const cleaned = trimBalancedClosing(raw, PATH_TRAILING_PUNCT);
+      if (!cleaned) continue;
+      const end = start + cleaned.length;
+      if (overlapsAny(occupied, start, end)) continue;
+      const parsed = parsePathLocation(cleaned);
+      if (!isValidRelativePath(parsed.filePath, parsed.line != null)) continue;
+      occupied.push([start, end]);
+      links.push({
+        start,
+        end,
+        text: cleaned,
+        kind: 'file',
+        target: parsed.filePath,
+        line: parsed.line,
+        col: parsed.col,
+      });
+    }
+
+    // 5. Common bare root filenames with known extension or well-known root filename
+    BARE_FILE_REGEX.lastIndex = 0;
+    while ((match = BARE_FILE_REGEX.exec(text)) !== null) {
+      const start = match.index;
+      const prevCh = start > 0 ? text[start - 1] : '';
+      if (!isBareFileStartBoundary(prevCh)) continue;
+      const raw = match[0];
+      const cleaned = trimBalancedClosing(raw, PATH_TRAILING_PUNCT);
+      if (!cleaned) continue;
+      const end = start + cleaned.length;
+      const nextCh = end < text.length ? text[end] : '';
+      // Avoid matching function calls like console.log(...) or obj.md(...)
+      if (nextCh === '(' || (nextCh && /[A-Za-z0-9_@/-]/.test(nextCh))) continue;
+      if (overlapsAny(occupied, start, end)) continue;
+      const parsed = parsePathLocation(cleaned);
+      if (!isValidBareFilename(parsed.filePath)) continue;
+      occupied.push([start, end]);
+      links.push({
+        start,
+        end,
+        text: cleaned,
+        kind: 'file',
+        target: parsed.filePath,
+        line: parsed.line,
+        col: parsed.col,
+      });
+    }
+
+    links.sort((a, b) => a.start - b.start);
+    return links;
+  }
+
+  function readLogicalBufferLine(buffer, bufferLineNumber) {
+    const lineIndex = bufferLineNumber - 1;
+    if (lineIndex < 0 || lineIndex >= buffer.length) return null;
+    if (!buffer.getLine(lineIndex)) return null;
+
+    let startIdx = lineIndex;
+    let backSteps = 0;
+    while (startIdx > 0 && backSteps < MAX_WRAPPED_LINES - 1) {
+      const curr = buffer.getLine(startIdx);
+      if (!curr || !curr.isWrapped) break;
+      startIdx -= 1;
+      backSteps += 1;
+    }
+
+    let endIdx = lineIndex;
+    while (endIdx + 1 < buffer.length && (endIdx - startIdx + 1) < MAX_WRAPPED_LINES) {
+      const next = buffer.getLine(endIdx + 1);
+      if (!next || !next.isWrapped) break;
+      endIdx += 1;
+    }
+
+    const cell = typeof buffer.getNullCell === 'function' ? buffer.getNullCell() : undefined;
+    const positions = [];
+    let text = '';
+
+    for (let y0 = startIdx; y0 <= endIdx; y0 += 1) {
+      const line = buffer.getLine(y0);
+      if (!line) break;
+      const y = y0 + 1;
+      let colLimit = line.length;
+
+      if (y0 === endIdx) {
+        while (colLimit > 0) {
+          const c = line.getCell(colLimit - 1, cell);
+          if (!c) {
+            colLimit -= 1;
+            continue;
+          }
+          if (c.getChars() !== '' || c.getWidth() === 0) break;
+          colLimit -= 1;
+        }
+      }
+
+      for (let col = 0; col < colLimit; col += 1) {
+        const c = line.getCell(col, cell);
+        if (!c) continue;
+        const width = c.getWidth();
+        if (width === 0) continue; // Trailing cell of a wide CJK / emoji character
+        let chars = c.getChars();
+        if (chars === '') {
+          // Skip trailing padding cell on wrapped lines before a wide char on the next row
+          if (y0 < endIdx && col === line.length - 1) continue;
+          chars = ' ';
+        }
+        const startX = col + 1;
+        const endX = col + Math.max(1, width);
+        for (let i = 0; i < chars.length; i += 1) {
+          positions.push({ startX, endX, y });
+        }
+        text += chars;
+        if (text.length >= MAX_LINE_CHARS) break;
+      }
+      if (text.length >= MAX_LINE_CHARS) break;
+    }
+
+    return { text, positions };
+  }
+
+  async function activateTerminalLink(session, item, event) {
+    if (!event || !(event.ctrlKey || event.metaKey)) return;
+    if (session.disposed) return;
+    event.preventDefault?.();
+
+    const openTarget = window.motion?.openTarget;
+    if (typeof openTarget !== 'function') {
+      window.showMotionToast?.('当前环境不支持打开目标', { tone: 'warning' });
+      return;
+    }
+
+    const payload = item.kind === 'url'
+      ? { target: item.target }
+      : {
+        target: item.target,
+        ...(session.cwd ? { cwd: session.cwd } : {}),
+        ...(item.line != null ? { line: item.line } : {}),
+        ...(item.col != null ? { col: item.col } : {}),
+      };
+
+    try {
+      const res = await openTarget(payload);
+      if (session.disposed) return;
+      if (!res?.ok) {
+        window.showMotionToast?.(res?.error || '无法打开目标', { tone: 'warning' });
+        return;
+      }
+      if (res.openedWith === 'cursor' || res.openedWith === 'code') {
+        window.showMotionToast?.(
+          `已用 ${res.openedWith === 'cursor' ? 'Cursor' : 'VS Code'} 打开`,
+          { tone: 'info', duration: 1800 },
+        );
+      }
+    } catch {
+      if (!session.disposed) {
+        window.showMotionToast?.('无法打开目标', { tone: 'warning' });
+      }
+    }
+  }
+
+  function bind(session) {
+    const { pane, terminal } = session;
+    if (!terminal || typeof terminal.registerLinkProvider !== 'function') return null;
+
+    ensureModifierListeners();
+
+    const provider = {
+      provideLinks(bufferLineNumber, callback) {
+        try {
+          if (session.disposed) {
+            callback(undefined);
+            return;
+          }
+          const buffer = terminal.buffer?.active;
+          if (!buffer) {
+            callback(undefined);
+            return;
+          }
+          const logical = readLogicalBufferLine(buffer, bufferLineNumber);
+          if (!logical || !logical.text) {
+            callback(undefined);
+            return;
+          }
+          const extracted = extractTerminalLinks(logical.text);
+          if (!extracted.length) {
+            callback(undefined);
+            return;
+          }
+
+          const results = [];
+          for (const item of extracted) {
+            const startPos = logical.positions[item.start];
+            const endPos = logical.positions[item.end - 1];
+            if (!startPos || !endPos) continue;
+            if (endPos.y < bufferLineNumber || startPos.y > bufferLineNumber) continue;
+
+            const linkObj = {
+              range: {
+                start: { x: startPos.startX, y: startPos.y },
+                end: { x: endPos.endX, y: endPos.y },
+              },
+              text: item.text,
+              decorations: {
+                underline: true,
+                pointerCursor: ctrlKeyHeld,
+              },
+              activate(event) {
+                return activateTerminalLink(session, item, event);
+              },
+              hover(event) {
+                if (session.disposed) return;
+                ctrlKeyHeld = Boolean(event?.ctrlKey || event?.metaKey);
+                showTooltip(session, linkObj, event, item.kind);
+                queueMicrotask(() => {
+                  if (activeHover?.link === linkObj) syncActiveHoverCursor();
+                });
+              },
+              leave() {
+                if (activeHover?.link === linkObj) {
+                  clearActiveHover(session);
+                } else {
+                  hideTooltip(session);
+                }
+              },
+              dispose() {
+                if (activeHover?.link === linkObj) {
+                  clearActiveHover(session);
+                }
+              },
+            };
+            results.push(linkObj);
+          }
+
+          callback(results.length ? results : undefined);
+        } catch {
+          callback(undefined);
+        }
+      },
+    };
+
+    let disposable = null;
+    try {
+      disposable = terminal.registerLinkProvider(provider);
+    } catch {
+      return null;
+    }
+
+    session.linkProviderDisposable = disposable;
+
+    const handleLeave = () => clearActiveHover(session);
+    const handleWheel = () => hideTooltip(session);
+    pane.addEventListener('mouseleave', handleLeave);
+    pane.addEventListener('wheel', handleWheel, { passive: true });
+
+    if (typeof terminal.dispose === 'function') {
+      const origDispose = terminal.dispose.bind(terminal);
+      terminal.dispose = () => {
+        clearActiveHover(session);
+        pane.removeEventListener('mouseleave', handleLeave);
+        pane.removeEventListener('wheel', handleWheel);
+        if (disposable) {
+          try { disposable.dispose?.(); } catch { /* ignore */ }
+          disposable = null;
+          session.linkProviderDisposable = null;
+        }
+        return origDispose();
+      };
+    }
+
+    return disposable;
+  }
+
+  return bind;
+})();
+
 function bindTerminalTools(session) {
   const { pane, terminal } = session;
+  bindTerminalLinks(session);
   terminal.onSelectionChange(() => {
     if (active === session) {
       const readBtn = $('read-selection');

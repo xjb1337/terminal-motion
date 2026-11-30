@@ -375,30 +375,6 @@ async function chooseLaunch(target, cwd, defaults = {}) {
   return done;
 }
 
-function nativeUsage(session) {
-  if (session?.target !== 'pi') return '';
-  const buffer = session.terminal.buffer.active;
-  // Pi's footer prints the used percentage and model capacity on its stats line.
-  for (let row = buffer.length - 1; row >= Math.max(0, buffer.length - 3); row--) {
-    const text = buffer.getLine(row)?.translateToString(true) || '';
-    const match = text.match(/(?:^|\s)(\d+(?:\.\d+)?)%\/(\d+(?:\.\d+)?[kKmM]?)(?=\s|$)/);
-    if (match && Number(match[1]) <= 100) {
-      return `${match[1]}% / ${match[2]}`;
-    }
-  }
-  return '';
-}
-
-function nativeUsageDetail(session) {
-  if (session?.target !== 'pi') return '';
-  const compact = nativeUsage(session);
-  if (!compact) return '';
-  const [usedPart, cap] = compact.split(' / ');
-  const pct = Number(usedPart.replace('%', ''));
-  const left = Number((100 - pct).toFixed(1));
-  return `已用 ${usedPart} · 剩余约 ${left}% · 容量 ${cap}`;
-}
-
 function openSettingsView() {
   setView('settings');
   if ($('settings-parent')) {
@@ -565,22 +541,4 @@ function initWorkspaceUI() {
     });
   }
   syncPreferenceCheckboxes();
-
-  const usageBtn = $('usage-button');
-  if (usageBtn) {
-    usageBtn.onclick = () => {
-      const target = active?.target;
-      const cmd = target === 'pi' ? '/session' : target === 'codex' ? '/status' : '/context';
-      commandCopies($('usage-command'), [cmd], { cliId: target, closeDialogId: 'usage-dialog' });
-      const infoEl = $('usage-info');
-      if (infoEl) {
-        if (target === 'pi') {
-          infoEl.textContent = nativeUsageDetail(active) || '尚未检测到 Pi 上下文统计，可直接发送 /session 查看。';
-        } else {
-          infoEl.textContent = `发送 ${cmd} 到当前会话查看上下文用量。`;
-        }
-      }
-      $('usage-dialog').showModal();
-    };
-  }
 }

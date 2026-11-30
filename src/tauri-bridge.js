@@ -10,6 +10,7 @@
   const dataCallbacks = [];
   const exitCallbacks = [];
   const focusSessionCallbacks = [];
+  const contextUsageCallbacks = [];
   const unlistenFns = [];
 
   function subscribe(list, callback) {
@@ -43,6 +44,13 @@
     }).then((unlisten) => {
       unlistenFns.push(unlisten);
     }).catch(() => {}),
+    listen('motion:context-usage', (event) => {
+      const payload = event.payload;
+      if (!payload || payload.sessionId == null || !payload.snapshot) return;
+      for (const cb of [...contextUsageCallbacks]) cb(payload.sessionId, payload.snapshot);
+    }).then((unlisten) => {
+      unlistenFns.push(unlisten);
+    }).catch(() => {}),
   ]);
 
   window.addEventListener('pagehide', () => {
@@ -57,6 +65,9 @@
     catalog: () => invoke('motion_catalog'),
     shells: () => invoke('motion_shells'),
     history: () => invoke('motion_history'),
+    contextUsage: (req) => invoke('motion_context_usage', { req }),
+    watchContextUsage: (req) => invoke('motion_watch_context_usage', { req }).catch(() => {}),
+    unwatchContextUsage: () => invoke('motion_unwatch_context_usage').catch(() => {}),
     gitBranches: (dirs) => invoke('motion_git_branches', { dirs: Array.isArray(dirs) ? dirs : [] }),
     pickDirectory: (defaultPath) => invoke('motion_pick_directory', { defaultPath: defaultPath ?? '' }),
     start: async (details) => {
@@ -77,10 +88,15 @@
       invoke('motion_acknowledge_output', { id, bytes }).catch(() => {});
     },
     notify: (payload) => invoke('motion_notify', { payload: payload ?? {} }).catch(() => ({ ok: false })),
-    setTheme: (payload) => invoke('motion_set_theme', { payload: payload ?? {} }).catch(() => ({ ok: false })),
+    setTheme: (payload) => invoke('motion_set_theme', { payload: payload ?? {} }).catch(() => ({ ok: false, nativeMica: false })),
+    openTarget: (payload) => invoke('motion_open_target', payload || {}).catch((err) => ({
+      ok: false,
+      error: typeof err === 'string' ? err : '无法打开目标',
+    })),
     onData: (callback) => subscribe(dataCallbacks, callback),
     onExit: (callback) => subscribe(exitCallbacks, callback),
     onFocusSession: (callback) => subscribe(focusSessionCallbacks, callback),
+    onContextUsage: (callback) => subscribe(contextUsageCallbacks, callback),
   });
 
   function setupWindowControls() {

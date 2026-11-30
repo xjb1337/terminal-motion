@@ -10,6 +10,13 @@ const maxFontSize = 22;
 const idleTurnDelayMs = 3500;
 const substantialOutputThreshold = 80;
 const notifyCooldownMs = 4000;
+const sidebarMinWidth = 196;
+const sidebarMaxWidth = 420;
+const sidebarDefaultWidth = 256;
+const MATERIALS = [
+  { id: 'glass', label: '液态玻璃' },
+  { id: 'solid', label: '经典纯色' },
+];
 
 let catalog = [];
 let catalogState = 'loading';
@@ -27,23 +34,45 @@ let launchpadFilter = 'all';
 let sidebarFilter = '';
 let initialViewResolved = false;
 let initialExpandedResolved = false;
+let initialSessionsRestored = false;
+let currentViewName = 'terminal';
+let historyRefreshTimer = null;
+
+function clampSidebarWidth(width) {
+  const num = Number(width);
+  if (!Number.isFinite(num)) return sidebarDefaultWidth;
+  return Math.round(Math.max(sidebarMinWidth, Math.min(sidebarMaxWidth, num)));
+}
+
+const rawSavedSidebarWidth = localStorage.getItem('motion-sidebar-width');
+let sidebarWidth = rawSavedSidebarWidth !== null && rawSavedSidebarWidth !== ''
+  ? clampSidebarWidth(rawSavedSidebarWidth)
+  : sidebarDefaultWidth;
 
 const savedFontSize = Number(localStorage.getItem('motion-font-size'));
 let fontSize = Number.isInteger(savedFontSize) && savedFontSize >= minFontSize && savedFontSize <= maxFontSize ? savedFontSize : 14;
 let selectedThemeId = localStorage.getItem('motion-theme') || 'graphite';
+let selectedMaterial = localStorage.getItem('motion-material') === 'solid' ? 'solid' : 'glass';
+document.documentElement.dataset.material = selectedMaterial;
 let activeTheme = resolveActiveTheme(selectedThemeId);
 let activeLineHeight = LINE_HEIGHTS.find((l) => l.id === localStorage.getItem('motion-line-height')) || LINE_HEIGHTS[1];
 
-const expandedProjects = new Set();
-const expandedHistoryProjects = new Set();
+const hasSavedExpandedProjects = localStorage.getItem('motion-expanded-projects') !== null;
+const hasSavedExpandedHistory = localStorage.getItem('motion-expanded-history') !== null;
+const expandedProjects = new Set(loadJson('motion-expanded-projects', []).map(normalizeKey).filter(Boolean));
+const expandedHistoryProjects = new Set(loadJson('motion-expanded-history', []).map(normalizeKey).filter(Boolean));
 const expandedHistoryLimit = new Set();
-let expandedUnscopedHistory = false;
+let expandedUnscopedHistory = localStorage.getItem('motion-expanded-unscoped-history') === '1';
 
 const sessions = new Map();
 let sessionCounter = 0;
 let active;
-let transientStatusTimer = null;
 let searchRefreshTimer = null;
+let themeSyncSeq = 0;
+let sidebarFitTimer = null;
+let sidebarTransitionCleanup = null;
+let tabContextMenuBound = false;
+let contextMenuTabSession = null;
 
 function resolveActiveTheme(themeId) {
   if (typeof window.resolveTerminalTheme === 'function') {
@@ -87,8 +116,50 @@ function saveProjectsState() {
   localStorage.setItem('motion-hidden-projects', JSON.stringify(Array.from(hiddenProjects).slice(0, 40)));
 }
 
+function saveTreeExpandState() {
+  try {
+    localStorage.setItem('motion-expanded-projects', JSON.stringify(Array.from(expandedProjects).slice(0, 48)));
+    localStorage.setItem('motion-expanded-history', JSON.stringify(Array.from(expandedHistoryProjects).slice(0, 48)));
+    localStorage.setItem('motion-expanded-unscoped-history', expandedUnscopedHistory ? '1' : '0');
+  } catch { /* ignore storage quota errors */ }
+}
+
+function saveOpenSessionsState() {
+  try {
+    const list = Array.from(sessions.values()).filter((s) => !s.disposed && !s.operation);
+    const items = list.slice(0, maxSessions).map((s) => {
+      const effectiveResumeId = s.resumeId || s.resolvedSessionRef || '';
+      let mode = s.mode || 'new';
+      if (s.target !== 'shell') {
+        mode = effectiveResumeId ? 'resume' : 'continue';
+      }
+      return {
+        target: s.target,
+        shellId: s.shellId || '',
+        title: s.title || '',
+        cwd: s.cwd || '',
+        mode,
+        resumeId: effectiveResumeId,
+        model: s.model || '',
+        effort: s.effort || '',
+      };
+    });
+    const activeIdx = active ? list.indexOf(active) : -1;
+    localStorage.setItem('motion-open-sessions', JSON.stringify({
+      activeIndex: activeIdx >= 0 ? activeIdx : 0,
+      sessions: items,
+    }));
+  } catch { /* ignore storage quota errors */ }
+}
+
 function normalizeKey(dirPath) {
-  return (dirPath || '').replace(/[\\/]+$/, '').toLowerCase();
+  if (!dirPath) return '';
+  let s = String(dirPath).trim().replace(/^["']|["']$/g, '').trim();
+  if (s.startsWith('\\\\?\\UNC\\')) s = '\\\\' + s.slice(8);
+  else if (s.startsWith('\\\\?\\') || s.startsWith('//?/')) s = s.slice(4);
+  s = s.replace(/\//g, '\\').replace(/\\+$/, '');
+  if (/^[a-zA-Z]:$/.test(s)) s += '\\';
+  return s.toLowerCase();
 }
 
 function shortDirName(fullPath) {
@@ -257,7 +328,10 @@ function setActiveProject(dirPath, { expand = true } = {}) {
     savedProjects.unshift({ path: dirPath, pinned: false, lastActive: Date.now() });
   }
   saveProjectsState();
-  if (expand) expandedProjects.add(key);
+  if (expand) {
+    expandedProjects.add(key);
+    saveTreeExpandState();
+  }
   syncProjectHeaders();
   renderProjectTree();
   refreshGitBranches([dirPath]);
@@ -387,36 +461,249 @@ function updateStatusBar() {
     : activeTheme.name;
   $('status-font').textContent = `${fontSize}px`;
 
-  const usageBtn = $('usage-button');
-  if (usageBtn) {
-    const supportsUsage = Boolean(active && ['antigravity', 'pi', 'claude', 'codex'].includes(active.target));
-    usageBtn.hidden = !supportsUsage;
-    if (supportsUsage) {
-      if (active.target === 'pi') {
-        usageBtn.textContent = nativeUsage(active) || '/session';
-      } else if (active.target === 'codex') {
-        usageBtn.textContent = '/status';
-      } else {
-        usageBtn.textContent = '/context';
-      }
-    }
+  contextUsage?.renderCapsule(active);
+}
+
+/* Sliding Liquid Glass Capsule Indicators */
+function syncSlidingIndicator(container, { immediate = false } = {}) {
+  if (!container) return;
+  container.classList.add('has-sliding-indicator');
+  let indicator = container.querySelector(':scope > .sliding-indicator');
+  if (!indicator) {
+    indicator = document.createElement('span');
+    indicator.className = 'sliding-indicator';
+    indicator.setAttribute('aria-hidden', 'true');
+    container.prepend(indicator);
+  }
+  const activeBtn = container.querySelector(':scope > [aria-pressed="true"]');
+  const width = activeBtn ? activeBtn.offsetWidth : 0;
+  const height = activeBtn ? activeBtn.offsetHeight : 0;
+  if (!activeBtn || width <= 0 || height <= 0) {
+    indicator.style.opacity = '0';
+    return;
+  }
+  const left = activeBtn.offsetLeft;
+  const skipMotion = immediate || !indicator.dataset.ready || motionPreference.matches;
+  if (skipMotion) {
+    indicator.style.transition = 'none';
+    indicator.style.transform = `translateX(${left}px)`;
+    indicator.style.width = `${width}px`;
+    indicator.style.opacity = '1';
+    void indicator.offsetWidth;
+    indicator.style.transition = '';
+    indicator.dataset.ready = '1';
+  } else {
+    indicator.style.transform = `translateX(${left}px)`;
+    indicator.style.width = `${width}px`;
+    indicator.style.opacity = '1';
   }
 }
 
-function syncSidebarState() {
+function syncAllSlidingIndicators({ immediate = false } = {}) {
+  syncSlidingIndicator(document.querySelector('.views'), { immediate });
+  syncSlidingIndicator(document.querySelector('.launchpad-filters'), { immediate });
+  syncSlidingIndicator($('material-list'), { immediate });
+  syncSlidingIndicator($('line-height-list'), { immediate });
+}
+
+function initSlidingIndicators() {
+  const targets = [
+    document.querySelector('.views'),
+    document.querySelector('.launchpad-filters'),
+    $('material-list'),
+    $('line-height-list'),
+  ].filter(Boolean);
+  if (!targets.length) return;
+  const observer = new ResizeObserver((entries) => {
+    for (const entry of entries) {
+      syncSlidingIndicator(entry.target, { immediate: true });
+    }
+  });
+  for (const el of targets) observer.observe(el);
+  syncAllSlidingIndicators({ immediate: true });
+  document.fonts?.ready?.then(() => syncAllSlidingIndicators({ immediate: true }));
+}
+
+/* Pointer-Tracked Specular Sheen (.glass-sheen) */
+function initGlassSheen() {
+  document.querySelectorAll('.empty-card, .cli-card, .settings-section').forEach((el) => {
+    el.classList.add('glass-sheen');
+  });
+
+  let sheenFrame = null;
+  let lastPointer = null;
+
+  const flushSheen = () => {
+    sheenFrame = null;
+    if (!lastPointer || motionPreference.matches || selectedMaterial !== 'glass') return;
+    const { target, clientX, clientY } = lastPointer;
+    const card = target instanceof Element ? target.closest('.glass-sheen') : null;
+    if (!card) return;
+    const rect = card.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    const x = Math.max(0, Math.min(rect.width, clientX - rect.left));
+    const y = Math.max(0, Math.min(rect.height, clientY - rect.top));
+    card.style.setProperty('--mx', `${Math.round(x)}px`);
+    card.style.setProperty('--my', `${Math.round(y)}px`);
+  };
+
+  document.addEventListener('pointermove', (event) => {
+    if (motionPreference.matches || selectedMaterial !== 'glass') return;
+    lastPointer = { target: event.target, clientX: event.clientX, clientY: event.clientY };
+    if (!sheenFrame) sheenFrame = requestAnimationFrame(flushSheen);
+  }, { passive: true });
+}
+
+/* Resizable Sidebar + Smooth Collapse */
+function applySidebarWidth(width, { persist = false } = {}) {
+  sidebarWidth = clampSidebarWidth(width);
+  const workspace = $('workspace');
+  if (workspace) workspace.style.setProperty('--sidebar-width', `${sidebarWidth}px`);
+  const resizer = $('sidebar-resizer');
+  if (resizer) {
+    resizer.setAttribute('aria-valuemin', String(sidebarMinWidth));
+    resizer.setAttribute('aria-valuemax', String(sidebarMaxWidth));
+    resizer.setAttribute('aria-valuenow', String(sidebarWidth));
+  }
+  if (persist) localStorage.setItem('motion-sidebar-width', String(sidebarWidth));
+}
+
+function clearPendingSidebarFit() {
+  if (sidebarFitTimer) {
+    clearTimeout(sidebarFitTimer);
+    sidebarFitTimer = null;
+  }
+  if (sidebarTransitionCleanup) {
+    sidebarTransitionCleanup();
+    sidebarTransitionCleanup = null;
+  }
+}
+
+function fitAfterSidebarChange() {
+  if (!$('terminal').hidden) active?.fit.fit();
+  contextUsage?.repositionPopover();
+}
+
+function scheduleSidebarFit() {
+  clearPendingSidebarFit();
+  const sidebar = $('sidebar');
+  if (!sidebar || motionPreference.matches) {
+    fitAfterSidebarChange();
+    return;
+  }
+  let finished = false;
+  const finish = () => {
+    if (finished) return;
+    finished = true;
+    clearPendingSidebarFit();
+    fitAfterSidebarChange();
+  };
+  const onTransitionEnd = (event) => {
+    if (event.target !== sidebar) return;
+    if (event.propertyName === 'width' || event.propertyName === 'flex-basis') {
+      finish();
+    }
+  };
+  sidebar.addEventListener('transitionend', onTransitionEnd);
+  sidebarTransitionCleanup = () => sidebar.removeEventListener('transitionend', onTransitionEnd);
+  sidebarFitTimer = setTimeout(finish, 260);
+}
+
+function syncSidebarState({ animate = false } = {}) {
+  applySidebarWidth(sidebarWidth);
   $('workspace').classList.toggle('sidebar-collapsed', sidebarCollapsed);
   $('toggle-sidebar').setAttribute('aria-expanded', String(!sidebarCollapsed));
   localStorage.setItem('motion-sidebar-collapsed', sidebarCollapsed ? '1' : '0');
-  if (!$('terminal').hidden) active?.fit.fit();
+  if (animate && !motionPreference.matches) {
+    scheduleSidebarFit();
+  } else {
+    clearPendingSidebarFit();
+    fitAfterSidebarChange();
+  }
 }
 
 function toggleSidebar() {
   sidebarCollapsed = !sidebarCollapsed;
-  syncSidebarState();
+  syncSidebarState({ animate: true });
+}
+
+function initSidebarResizer() {
+  const resizer = $('sidebar-resizer');
+  const workspace = $('workspace');
+  applySidebarWidth(sidebarWidth);
+  if (!resizer || !workspace) return;
+
+  let dragState = null;
+
+  const endDrag = (event) => {
+    if (!dragState || event.pointerId !== dragState.pointerId) return;
+    try { resizer.releasePointerCapture(event.pointerId); } catch { /* ignore */ }
+    dragState = null;
+    workspace.classList.remove('is-resizing');
+    applySidebarWidth(sidebarWidth, { persist: true });
+    fitAfterSidebarChange();
+  };
+
+  resizer.addEventListener('pointerdown', (event) => {
+    if (event.button !== 0 || sidebarCollapsed) return;
+    event.preventDefault();
+    dragState = {
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startWidth: sidebarWidth,
+    };
+    workspace.classList.add('is-resizing');
+    try { resizer.setPointerCapture(event.pointerId); } catch { /* ignore */ }
+  });
+
+  resizer.addEventListener('pointermove', (event) => {
+    if (!dragState || event.pointerId !== dragState.pointerId) return;
+    const nextWidth = dragState.startWidth + (event.clientX - dragState.startX);
+    applySidebarWidth(nextWidth);
+  });
+
+  resizer.addEventListener('pointerup', endDrag);
+  resizer.addEventListener('pointercancel', endDrag);
+
+  resizer.addEventListener('dblclick', () => {
+    if (sidebarCollapsed) return;
+    applySidebarWidth(sidebarDefaultWidth, { persist: true });
+    fitAfterSidebarChange();
+  });
+
+  resizer.addEventListener('keydown', (event) => {
+    if (sidebarCollapsed) return;
+    const step = event.shiftKey ? 24 : 12;
+    if (event.key === 'ArrowLeft') {
+      event.preventDefault();
+      applySidebarWidth(sidebarWidth - step, { persist: true });
+      fitAfterSidebarChange();
+    } else if (event.key === 'ArrowRight') {
+      event.preventDefault();
+      applySidebarWidth(sidebarWidth + step, { persist: true });
+      fitAfterSidebarChange();
+    } else if (event.key === 'Home') {
+      event.preventDefault();
+      applySidebarWidth(sidebarDefaultWidth, { persist: true });
+      fitAfterSidebarChange();
+    }
+  });
+}
+
+function triggerViewEnter(element) {
+  if (!element || motionPreference.matches) return;
+  element.classList.remove('view-entering');
+  void element.offsetWidth;
+  element.classList.add('view-entering');
+  const clear = () => element.classList.remove('view-entering');
+  element.addEventListener('animationend', clear, { once: true });
+  setTimeout(clear, 260);
 }
 
 function setView(viewName) {
   initialViewResolved = true;
+  const previousView = currentViewName;
+  currentViewName = viewName;
   const isTerminal = viewName === 'terminal';
   $('terminal-view').setAttribute('aria-pressed', String(isTerminal));
   $('launchpad-view').setAttribute('aria-pressed', String(viewName === 'launchpad'));
@@ -424,13 +711,31 @@ function setView(viewName) {
   $('terminal').hidden = !isTerminal;
   $('launchpad').hidden = viewName !== 'launchpad';
   $('settings-view').hidden = viewName !== 'settings';
+
+  const activeMain = isTerminal
+    ? $('terminal')
+    : viewName === 'launchpad'
+      ? $('launchpad')
+      : $('settings-view');
+  if (previousView && previousView !== viewName) {
+    triggerViewEnter(activeMain);
+  }
+
+  syncSlidingIndicator(document.querySelector('.views'));
   if (!isTerminal) {
     terminalSearch.close();
-    if (viewName === 'launchpad') renderLaunchpad();
+    if (viewName === 'launchpad') {
+      renderLaunchpad();
+      syncSlidingIndicator(document.querySelector('.launchpad-filters'), { immediate: true });
+    } else if (viewName === 'settings') {
+      syncSlidingIndicator($('material-list'), { immediate: true });
+      syncSlidingIndicator($('line-height-list'), { immediate: true });
+    }
   } else if (active) {
     active.fit.fit();
     active.terminal.focus();
   }
+  contextUsage?.onViewChanged(viewName);
 }
 
 /* Render Left Project & Conversation Tree */
@@ -556,6 +861,7 @@ function renderProjectTree() {
       if (!sidebarFilter.trim()) {
         if (group.open) expandedProjects.delete(project.key);
         else expandedProjects.add(project.key);
+        saveTreeExpandState();
       }
       if (normalizeKey(activeProject) !== project.key) {
         activeProject = project.path;
@@ -575,16 +881,18 @@ function renderProjectTree() {
       const convBtn = button('', () => {
         setView('terminal');
         selectSession(session);
+        if (session.lazy) activateLazySession(session);
       });
       convBtn.className = 'conv-row';
       convBtn.dataset.sessionId = String(session.id);
-      convBtn.dataset.agentState = session.agentState || (session.ended ? 'done' : 'running');
+      convBtn.dataset.lazy = String(Boolean(session.lazy));
+      convBtn.dataset.agentState = session.lazy ? 'paused' : (session.agentState || (session.ended ? 'done' : 'running'));
       convBtn.dataset.unread = String(Boolean(session.unread));
       convBtn.setAttribute('aria-current', String(session === active));
       const glyph = textSpan('conv-glyph', cli?.mark || '›_');
       if (cli?.color) glyph.style.setProperty('--item-color', cli.color);
       const dot = textSpan('conv-dot', '');
-      dot.dataset.ended = String(session.ended);
+      dot.dataset.ended = String(session.ended || session.lazy);
       dot.dataset.agentState = convBtn.dataset.agentState;
       convBtn.append(glyph, textSpan('conv-title', session.title), dot);
       children.append(convBtn);
@@ -598,6 +906,7 @@ function renderProjectTree() {
         if (sidebarFilter.trim()) return;
         if (history.open) expandedHistoryProjects.add(project.key);
         else expandedHistoryProjects.delete(project.key);
+        saveTreeExpandState();
       });
       const label = document.createElement('summary');
       label.className = 'tree-sublabel';
@@ -623,6 +932,7 @@ function renderProjectTree() {
         const moreBtn = button(`展开更多 (${remaining})`, () => {
           expandedHistoryProjects.add(project.key);
           expandedHistoryLimit.add(project.key);
+          saveTreeExpandState();
           renderProjectTree();
         });
         moreBtn.className = 'tree-more-btn';
@@ -648,7 +958,10 @@ function renderProjectTree() {
     others.className = 'history-group';
     others.open = Boolean(query) || expandedUnscopedHistory;
     others.addEventListener('toggle', () => {
-      if (!sidebarFilter.trim()) expandedUnscopedHistory = others.open;
+      if (!sidebarFilter.trim()) {
+        expandedUnscopedHistory = others.open;
+        saveTreeExpandState();
+      }
     });
     const heading = document.createElement('summary');
     heading.className = 'tree-section-divider';
@@ -674,6 +987,7 @@ function renderProjectTree() {
       const moreBtn = button(`展开更多 (${remaining})`, () => {
         expandedUnscopedHistory = true;
         expandedHistoryLimit.add('__unscoped__');
+        saveTreeExpandState();
         renderProjectTree();
       });
       moreBtn.className = 'tree-more-btn';
@@ -708,11 +1022,12 @@ function resumeHistoryConversation(conv, cwd) {
   }
   // Focus existing open tab for the same resumeId instead of spawning duplicate concurrent sessions
   const existing = [...sessions.values()].find(
-    (s) => !s.disposed && s.resumeId && s.resumeId === conv.id && s.target === cli.id,
+    (s) => !s.disposed && (s.resumeId === conv.id || s.resolvedSessionRef === conv.id) && s.target === cli.id,
   );
   if (existing) {
     setView('terminal');
     selectSession(existing);
+    if (existing.lazy) activateLazySession(existing);
     return;
   }
   const shortTitle = conv.title.length > 16 ? `${conv.title.slice(0, 16)}…` : conv.title;
@@ -741,6 +1056,7 @@ function updateLaunchpadFilterButtons() {
   document.querySelectorAll('.filter-pill').forEach((btn) => {
     btn.setAttribute('aria-pressed', String(btn.dataset.filter === launchpadFilter));
   });
+  syncSlidingIndicator(document.querySelector('.launchpad-filters'));
 }
 
 function renderLaunchpad() {
@@ -750,6 +1066,7 @@ function renderLaunchpad() {
   $('launchpad-summary').textContent = summary;
   $('cli-count').textContent = catalog.length ? `${installedCount}/${catalog.length}` : '';
   $('cli-count').hidden = catalog.length === 0;
+  syncSlidingIndicator(document.querySelector('.views'), { immediate: true });
 
   const grid = $('cli-grid');
   grid.replaceChildren();
@@ -767,11 +1084,12 @@ function renderLaunchpad() {
     return;
   }
 
-  for (const item of filtered) {
+  filtered.forEach((item, idx) => {
     const card = document.createElement('article');
-    card.className = 'cli-card';
+    card.className = 'cli-card glass-sheen';
     card.dataset.installed = String(item.installed);
     card.style.setProperty('--cli-color', item.color);
+    card.style.setProperty('--card-index', String(idx));
 
     const top = document.createElement('div');
     top.className = 'cli-card-top';
@@ -846,7 +1164,7 @@ function renderLaunchpad() {
 
     card.append(top, metaBox, actions);
     grid.append(card);
-  }
+  });
 }
 
 /* Render New Conversation Popover & Empty State */
@@ -981,7 +1299,14 @@ function renderEmptyStateActions() {
   }
 }
 
-/* Terminal Appearance (Themes, Font Size, Line Height) */
+/* Terminal Appearance (Themes, Material, Font Size, Line Height) */
+function setMaterialMode(nextMaterial) {
+  const resolved = nextMaterial === 'solid' ? 'solid' : 'glass';
+  selectedMaterial = resolved;
+  localStorage.setItem('motion-material', resolved);
+  applyAppearance();
+}
+
 function applyThemeTokens(resolved) {
   const root = document.documentElement;
   const ui = resolved.ui || {};
@@ -989,6 +1314,7 @@ function applyThemeTokens(resolved) {
   const mode = resolved.mode || 'dark';
   root.dataset.themeMode = mode;
   root.dataset.theme = resolved.id;
+  root.dataset.material = selectedMaterial;
 
   const setVar = (name, value) => {
     if (value !== undefined && value !== null && value !== '') {
@@ -1025,14 +1351,28 @@ function applyThemeTokens(resolved) {
   setVar('--term-bg', ui.termBg || term.background);
   setVar('--titlebar-bg', ui.titleBarBg);
 
+  const seq = ++themeSyncSeq;
   try {
     const promise = window.motion?.setTheme?.({
       mode,
       bg: ui.titleBarBg || ui.canvas || term.background,
       symbolColor: ui.titleBarSymbol || ui.ink || term.foreground,
+      material: selectedMaterial,
     });
-    if (promise && typeof promise.catch === 'function') promise.catch(() => {});
-  } catch { /* ignore */ }
+    if (promise && typeof promise.then === 'function') {
+      promise.then((res) => {
+        if (seq !== themeSyncSeq) return;
+        root.dataset.nativeMica = res?.nativeMica ? 'true' : 'false';
+      }).catch(() => {
+        if (seq !== themeSyncSeq) return;
+        root.dataset.nativeMica = 'false';
+      });
+    } else {
+      root.dataset.nativeMica = 'false';
+    }
+  } catch {
+    root.dataset.nativeMica = 'false';
+  }
 }
 
 function applyAppearance() {
@@ -1051,6 +1391,25 @@ function applyAppearance() {
   renderAppearanceControls();
   updateFontPreview();
   updateStatusBar();
+}
+
+function renderSegmentedOptions(container, items, activeId, onSelect) {
+  if (!container) return;
+  const existing = Array.from(container.querySelectorAll(':scope > button'));
+  if (existing.length === items.length && existing.every((btn, i) => btn.dataset.optionId === items[i].id)) {
+    existing.forEach((btn, i) => {
+      btn.setAttribute('aria-pressed', String(items[i].id === activeId));
+    });
+  } else {
+    container.replaceChildren();
+    for (const item of items) {
+      const btn = button(item.label, () => onSelect(item));
+      btn.dataset.optionId = item.id;
+      btn.setAttribute('aria-pressed', String(item.id === activeId));
+      container.append(btn);
+    }
+  }
+  syncSlidingIndicator(container);
 }
 
 function renderAppearanceControls() {
@@ -1083,17 +1442,15 @@ function renderAppearanceControls() {
     themeList.append(btn);
   }
 
-  const lhList = $('line-height-list');
-  lhList.replaceChildren();
-  for (const lh of LINE_HEIGHTS) {
-    const btn = button(lh.label, () => {
-      activeLineHeight = lh;
-      localStorage.setItem('motion-line-height', lh.id);
-      applyAppearance();
-    });
-    btn.setAttribute('aria-pressed', String(lh.id === activeLineHeight.id));
-    lhList.append(btn);
-  }
+  renderSegmentedOptions($('material-list'), MATERIALS, selectedMaterial, (item) => {
+    setMaterialMode(item.id);
+  });
+
+  renderSegmentedOptions($('line-height-list'), LINE_HEIGHTS, activeLineHeight.id, (lh) => {
+    activeLineHeight = lh;
+    localStorage.setItem('motion-line-height', lh.id);
+    applyAppearance();
+  });
 }
 
 colorSchemePreference.addEventListener('change', () => {
@@ -1123,6 +1480,40 @@ const terminalSearch = createTerminalSearch({
   getActiveSession: () => active,
 });
 
+/* Live Context Usage Controller */
+const contextUsage = typeof createContextUsageController === 'function'
+  ? createContextUsageController({
+    buttonEl: $('usage-button'),
+    popoverEl: $('usage-popover'),
+    dockHostEl: $('usage-dock-host'),
+    getActiveSession: () => active,
+    getSessionById: (id) => sessions.get(id),
+    getCliMeta: (cliId) => getCliById(cliId),
+    isTerminalViewVisible: () => !$('terminal').hidden,
+    onSessionRefResolved: (session, sessionRef) => {
+      if (!session || session.disposed || !sessionRef) return;
+      if (session.resolvedSessionRef !== sessionRef) {
+        session.resolvedSessionRef = sessionRef;
+        if (!session.resumeId) session.resumeId = sessionRef;
+        saveOpenSessionsState();
+        scheduleHistoryRefresh(900);
+      }
+    },
+    onLayoutChanged: () => {
+      if (!$('terminal').hidden) {
+        requestAnimationFrame(() => active?.fit.fit());
+      }
+    },
+    sendCommand: (session, cmd) => {
+      if (!session || session.lazy || session.ended || session.disposed) return;
+      setView('terminal');
+      if (active !== session) selectSession(session);
+      sendInput(session, cmd + '\r');
+      session.terminal.focus();
+    },
+  })
+  : null;
+
 $('term-search-btn').addEventListener('click', () => terminalSearch.open());
 $('term-clear-btn').addEventListener('click', () => {
   active?.terminal.clear();
@@ -1138,10 +1529,58 @@ function scheduleSearchRefresh() {
   }, 350);
 }
 
-/* Status Banner (Persistent vs Dismissable Transient) */
+/* Floating Liquid Glass Toast Notifications */
+function showMotionToast(message, { tone = 'info', duration = 2600 } = {}) {
+  const stack = $('toast-stack');
+  if (!stack || !message) return null;
+
+  const safeTone = ['info', 'success', 'warning', 'error'].includes(tone) ? tone : 'info';
+  const activeToasts = Array.from(stack.querySelectorAll('.toast-item:not(.is-leaving)'));
+  while (activeToasts.length >= 3) {
+    const oldest = activeToasts.shift();
+    if (typeof oldest?._dismissToast === 'function') oldest._dismissToast(true);
+    else oldest?.remove();
+  }
+
+  const item = document.createElement('div');
+  item.className = 'toast-item';
+  item.dataset.tone = safeTone;
+  item.setAttribute('role', safeTone === 'error' || safeTone === 'warning' ? 'alert' : 'status');
+  item.textContent = String(message);
+
+  let dismissed = false;
+  let timer = null;
+  const dismiss = (immediate = false) => {
+    if (dismissed) return;
+    dismissed = true;
+    clearTimeout(timer);
+    if (immediate || motionPreference.matches) {
+      item.remove();
+      return;
+    }
+    item.classList.add('is-leaving');
+    let removed = false;
+    const cleanup = () => {
+      if (removed) return;
+      removed = true;
+      item.remove();
+    };
+    item.addEventListener('animationend', cleanup, { once: true });
+    item.addEventListener('transitionend', cleanup, { once: true });
+    setTimeout(cleanup, 260);
+  };
+  item._dismissToast = dismiss;
+  item.addEventListener('click', () => dismiss());
+
+  stack.append(item);
+  const delay = Math.max(800, Number(duration) || 2600);
+  timer = setTimeout(() => dismiss(false), delay);
+  return item;
+}
+window.showMotionToast = showMotionToast;
+
+/* Status Banner (Persistent Session Status Only; Transient Routes to Toast) */
 function renderSessionStatus(session) {
-  clearTimeout(transientStatusTimer);
-  transientStatusTimer = null;
   if (!session || !session.status) {
     $('terminal-status').hidden = true;
     $('terminal-status-text').textContent = '';
@@ -1166,51 +1605,43 @@ function setStatus(message = '', { canRestart = false, dismissable = false } = {
   if (dismissBtn) dismissBtn.hidden = !message || !dismissable;
 }
 
-function setTransientStatus(message, durationMs = 4200) {
-  clearTimeout(transientStatusTimer);
-  transientStatusTimer = null;
-  if (!message) {
-    renderSessionStatus(active);
-    return;
+function setTransientStatus(text, tone) {
+  if (!text) return;
+  if (typeof tone === 'number') {
+    showMotionToast(text, { tone: 'info', duration: tone });
+  } else if (tone && typeof tone === 'object') {
+    showMotionToast(text, tone);
+  } else {
+    showMotionToast(text, { tone: tone || 'info' });
   }
-  const keepRestart = Boolean(active?.ended && (!active.operation || active.exitCode !== 0));
-  setStatus(message, { canRestart: keepRestart, dismissable: true });
-  transientStatusTimer = setTimeout(() => {
-    transientStatusTimer = null;
-    renderSessionStatus(active);
-  }, durationMs);
 }
 
 if ($('status-dismiss')) {
   $('status-dismiss').addEventListener('click', () => {
-    if (transientStatusTimer) {
-      clearTimeout(transientStatusTimer);
-      transientStatusTimer = null;
-      renderSessionStatus(active);
-    } else {
-      if (active) active.status = '';
-      setStatus('');
-    }
+    if (active) active.status = '';
+    setStatus('');
   });
 }
 
 /* Agent State Awareness & Notifications */
 function syncSessionRowState(session) {
-  const state = session.agentState || (session.ended ? 'done' : 'running');
+  const state = session.lazy ? 'paused' : (session.agentState || (session.ended ? 'done' : 'running'));
   const unread = String(Boolean(session.unread));
   session.wrapper.dataset.agentState = state;
   session.wrapper.dataset.unread = unread;
+  session.wrapper.dataset.lazy = String(Boolean(session.lazy));
   session.dot.dataset.agentState = state;
-  session.dot.dataset.ended = String(session.ended);
+  session.dot.dataset.ended = String(session.ended || session.lazy);
 
   const row = document.querySelector(`#project-tree .conv-row[data-session-id="${session.id}"]`);
   if (row) {
     row.dataset.agentState = state;
     row.dataset.unread = unread;
+    row.dataset.lazy = String(Boolean(session.lazy));
     const rowDot = row.querySelector('.conv-dot');
     if (rowDot) {
       rowDot.dataset.agentState = state;
-      rowDot.dataset.ended = String(session.ended);
+      rowDot.dataset.ended = String(session.ended || session.lazy);
     }
   }
   if (session === active) updateStatusBar();
@@ -1221,6 +1652,9 @@ function setSessionAgentState(session, nextState) {
   if (session.agentState === nextState) return;
   session.agentState = nextState;
   syncSessionRowState(session);
+  if (session === active) {
+    contextUsage?.onSessionStateChanged(session);
+  }
 }
 
 function clearSessionUnread(session) {
@@ -1329,7 +1763,7 @@ function inspectPtySignals(session, rawChunk) {
 
 /* Terminal Session Management & Flow Control */
 function sendInput(session, data) {
-  if (!session || session.ended || session.disposed) return;
+  if (!session || session.lazy || session.ended || session.disposed) return;
   if (data.length > inputEventLimit) {
     setTransientStatus(`单次输入超过 ${inputEventLimit.toLocaleString('zh-CN')} 个字符，请分段粘贴。`);
     return;
@@ -1355,11 +1789,10 @@ function pumpOutput(session) {
   const next = session.outputQueue.shift();
   if (!next) {
     acknowledgeOutput(session, true);
-    if (session === active && session.target === 'pi') {
-      const usageBtn = $('usage-button');
-      if (usageBtn) usageBtn.textContent = nativeUsage(session) || '/session';
+    if (session === active) {
+      contextUsage?.onTerminalOutput(session);
+      scheduleSearchRefresh();
     }
-    if (session === active) scheduleSearchRefresh();
     return;
   }
   session.writing = true;
@@ -1379,6 +1812,7 @@ function updateSessionBadge() {
   $('new-conv-btn').disabled = count >= maxSessions;
   $('term-search-btn').disabled = !active;
   $('term-clear-btn').disabled = !active;
+  syncSlidingIndicator(document.querySelector('.views'), { immediate: true });
 }
 
 function selectSession(session) {
@@ -1399,15 +1833,22 @@ function selectSession(session) {
       activeProject = session.cwd;
       localStorage.setItem('motion-active-project', session.cwd);
       expandedProjects.add(normalizeKey(session.cwd));
+      saveTreeExpandState();
     }
   }
+  saveOpenSessionsState();
   syncProjectHeaders();
   renderProjectTree();
+  contextUsage?.onActiveSessionChanged(session);
   if (session) {
     session.wrapper.scrollIntoView({ block: 'nearest', inline: 'nearest' });
     session.fit.fit();
-    session.terminal.focus();
-    terminalSearch.refresh({ scroll: true });
+    if (session.lazy) {
+      session.lazyResumeBtn?.focus();
+    } else {
+      session.terminal.focus();
+      terminalSearch.refresh({ scroll: true });
+    }
   } else {
     terminalSearch.close();
   }
@@ -1415,7 +1856,7 @@ function selectSession(session) {
 
 function requestCloseSession(session) {
   if (!session || session.disposed) return;
-  if (session.ended || !isConfirmCloseEnabled()) {
+  if (session.lazy || session.ended || !isConfirmCloseEnabled()) {
     removeSession(session);
     return;
   }
@@ -1449,6 +1890,113 @@ function requestCloseSession(session) {
   (submitBtn || cancelBtn)?.focus();
 }
 
+function requestCloseOtherSessions(keepSession) {
+  if (!keepSession || keepSession.disposed) return;
+  const others = Array.from(sessions.values()).filter((s) => s !== keepSession && !s.disposed);
+  if (!others.length) return;
+  const running = others.filter((s) => !s.ended && !s.lazy);
+  if (!running.length || !isConfirmCloseEnabled()) {
+    for (const other of others) removeSession(other);
+    return;
+  }
+  if (others.length === 1 && running.length === 1) {
+    requestCloseSession(running[0]);
+    return;
+  }
+  const dialog = $('confirm-close-dialog');
+  if (!dialog) {
+    for (const other of others) removeSession(other);
+    return;
+  }
+  if (dialog.open) return;
+  const titleEl = $('confirm-close-title');
+  const msgEl = $('confirm-close-message');
+  const cancelBtn = $('confirm-close-cancel');
+  const submitBtn = $('confirm-close-submit');
+  if (titleEl) titleEl.textContent = `关闭其他 ${others.length} 个标签？`;
+  if (msgEl) msgEl.textContent = `其中有 ${running.length} 个会话仍在运行，关闭将立即终止关联进程。`;
+
+  const lifetime = new AbortController();
+  const finishClose = (confirmed) => {
+    lifetime.abort();
+    if (dialog.open) dialog.close();
+    if (confirmed) {
+      for (const other of others) {
+        if (!other.disposed) removeSession(other);
+      }
+      if (!keepSession.disposed && active !== keepSession) {
+        selectSession(keepSession);
+      }
+    } else {
+      active?.terminal.focus();
+    }
+  };
+  submitBtn?.addEventListener('click', () => finishClose(true), { signal: lifetime.signal });
+  cancelBtn?.addEventListener('click', () => finishClose(false), { signal: lifetime.signal });
+  dialog.addEventListener('close', () => {
+    lifetime.abort();
+    active?.terminal.focus();
+  }, { once: true });
+  dialog.showModal();
+  (submitBtn || cancelBtn)?.focus();
+}
+
+function ensureTabContextMenuBound() {
+  const menu = $('tab-context-menu');
+  if (!menu || tabContextMenuBound) return;
+  tabContextMenuBound = true;
+  menu.addEventListener('click', async (event) => {
+    const btn = event.target.closest('[data-tab-action]');
+    if (!btn || btn.disabled || !contextMenuTabSession) return;
+    const session = contextMenuTabSession;
+    const action = btn.dataset.tabAction;
+    try { menu.hidePopover(); } catch { /* already closed */ }
+    if (session.disposed) return;
+
+    if (action === 'rename') {
+      beginRenameTab(session);
+    } else if (action === 'restart') {
+      selectSession(session);
+      restartActiveSession();
+    } else if (action === 'copy-cwd') {
+      if (!session.cwd) return;
+      try {
+        await navigator.clipboard.writeText(session.cwd);
+        showMotionToast('已复制工作目录', { tone: 'success' });
+      } catch {
+        showMotionToast('复制工作目录失败', { tone: 'error' });
+      }
+    } else if (action === 'close-others') {
+      requestCloseOtherSessions(session);
+    } else if (action === 'close') {
+      requestCloseSession(session);
+    }
+  });
+}
+
+function openTabContextMenu(session, event) {
+  const menu = $('tab-context-menu');
+  if (!menu || !session || session.disposed) return;
+  ensureTabContextMenuBound();
+  contextMenuTabSession = session;
+
+  const setDisabled = (action, disabled) => {
+    const btn = menu.querySelector(`[data-tab-action="${action}"]`);
+    if (btn) btn.disabled = Boolean(disabled);
+  };
+  setDisabled('rename', session.renaming);
+  setDisabled('restart', !session.ended || Boolean(session.operation && session.exitCode === 0));
+  setDisabled('copy-cwd', !session.cwd);
+  setDisabled('close-others', sessions.size <= 1);
+  setDisabled('close', session.closeBtn?.disabled);
+
+  menu.showPopover();
+  const maxLeft = Math.max(8, innerWidth - menu.offsetWidth - 8);
+  const maxTop = Math.max(8, innerHeight - menu.offsetHeight - 8);
+  menu.style.left = Math.max(8, Math.min(event.clientX, maxLeft)) + 'px';
+  menu.style.top = Math.max(8, Math.min(event.clientY, maxTop)) + 'px';
+}
+
 function removeSession(session) {
   if (!session || session.disposed) return;
   const listBefore = Array.from(sessions.values());
@@ -1457,12 +2005,32 @@ function removeSession(session) {
   clearTimeout(session.idleTimer);
   session.idleTimer = null;
   session.disposed = true;
+  if (contextMenuTabSession === session) contextMenuTabSession = null;
   session.outputQueue.length = 0;
-  window.motion.close(session.id);
+  if (!session.lazy) {
+    window.motion.close(session.id);
+  }
   sessions.delete(session.id);
+  contextUsage?.onSessionRemoved(session);
   session.terminal.dispose();
   session.pane.remove();
-  session.wrapper.remove();
+
+  if (motionPreference.matches) {
+    session.wrapper.remove();
+  } else {
+    session.wrapper.classList.remove('is-entering');
+    session.wrapper.classList.add('is-closing');
+    session.wrapper.style.pointerEvents = 'none';
+    let removed = false;
+    const finishRemove = () => {
+      if (removed) return;
+      removed = true;
+      session.wrapper.remove();
+    };
+    session.wrapper.addEventListener('animationend', finishRemove, { once: true });
+    session.wrapper.addEventListener('transitionend', finishRemove, { once: true });
+    setTimeout(finishRemove, 160);
+  }
 
   const remaining = Array.from(sessions.values());
   const nextActive = session === active
@@ -1492,6 +2060,7 @@ function beginRenameTab(session) {
       session.tab.title = `${nextTitle} · ${session.cwd}`;
       session.titleEl.textContent = nextTitle;
       session.closeBtn.setAttribute('aria-label', `关闭 ${nextTitle} 会话`);
+      saveOpenSessionsState();
       renderProjectTree();
       updateStatusBar();
     }
@@ -1577,6 +2146,9 @@ async function startSessionProcess(session) {
   if (session === active) renderSessionStatus(session);
   syncProjectHeaders();
   renderProjectTree();
+  if (session === active && !session.disposed) {
+    contextUsage?.onSessionStateChanged(session);
+  }
 }
 
 async function restartActiveSession(options = {}) {
@@ -1588,16 +2160,22 @@ async function restartActiveSession(options = {}) {
     if (!choice || session.disposed || !session.ended) return;
     Object.assign(session, choice);
   }
-  sessions.delete(session.id);
+  const oldId = session.id;
+  window.motion.close(oldId);
+  sessions.delete(oldId);
   const newId = ++sessionCounter;
   session.id = newId;
   session.outputQueue.length = 0;
   session.writing = false;
   session.acknowledgedOutput = 0;
   session.acknowledgedToMain = 0;
+  session.startedAtMs = Date.now();
+  session.contextUsage = null;
+  delete session._usageState;
   sessions.set(newId, session);
   session.terminal.writeln('\r\n\x1b[90m── 会话已重启 ──\x1b[0m');
   await startSessionProcess(session);
+  contextUsage?.onActiveSessionChanged(session);
   if (active === session) session.terminal.focus();
 }
 
@@ -1606,18 +2184,69 @@ function openDefaultShell(cwd) {
   return openSession('shell', defaultShell.label, { shellId: defaultShell.id, cwd: cwd || activeProject || homeDir });
 }
 
+function createLazyOverlay(session) {
+  const overlay = document.createElement('div');
+  overlay.className = 'lazy-session-overlay';
+
+  const card = document.createElement('div');
+  card.className = 'lazy-session-card';
+
+  const cli = getCliById(session.target) || (typeof CLI_FALLBACK_META !== 'undefined' ? CLI_FALLBACK_META[session.target] : null);
+  const head = document.createElement('div');
+  head.className = 'lazy-session-head';
+  const mark = textSpan('lazy-session-mark', cli?.mark || '›_');
+  if (cli?.color) mark.style.setProperty('--item-color', cli.color);
+  const titleEl = textSpan('lazy-session-title', session.title);
+  head.append(mark, titleEl);
+
+  const pathEl = textSpan('lazy-session-path mono', session.cwd || homeDir || '~');
+  pathEl.title = session.cwd || '';
+
+  const btnLabel = session.target === 'shell' ? '启动终端' : '继续对话';
+  const resumeBtn = button(btnLabel, () => activateLazySession(session));
+  resumeBtn.className = 'button primary lazy-resume-btn';
+  session.lazyResumeBtn = resumeBtn;
+
+  card.append(head, pathEl, resumeBtn);
+  overlay.append(card);
+  session.lazyOverlay = overlay;
+  session.pane.append(overlay);
+}
+
+async function activateLazySession(session) {
+  if (!session || session.disposed || !session.lazy || session.activating) return;
+  session.activating = true;
+  session.lazy = false;
+  session.startedAtMs = Date.now();
+  session.lazyOverlay?.remove();
+  session.lazyOverlay = null;
+  session.lazyResumeBtn = null;
+  session.wrapper.dataset.lazy = 'false';
+  syncSessionRowState(session);
+  saveOpenSessionsState();
+  session.fit.fit();
+  await startSessionProcess(session);
+  session.activating = false;
+  if (session === active && !session.disposed) {
+    contextUsage?.onActiveSessionChanged(session);
+    session.terminal.focus();
+  }
+}
+
 async function openSession(target, title, options = {}) {
-  setView('terminal');
+  const isLazy = Boolean(options.lazy);
+  const shouldSelect = options.select !== false;
+  if (!isLazy) setView('terminal');
   if (sessions.size >= maxSessions) {
-    setTransientStatus(`最多可同时打开 ${maxSessions} 个终端。`);
-    return;
+    if (!isLazy) setTransientStatus(`最多可同时打开 ${maxSessions} 个终端。`);
+    return null;
   }
 
   const sessionCwd = options.cwd || activeProject || homeDir;
   const launchOpts = { ...options };
-  if (launchOpts.configure && target !== 'shell' && target !== 'maintenance') {
+  if (!isLazy && launchOpts.configure && target !== 'shell' && target !== 'maintenance') {
     const choice = await chooseLaunch(target, sessionCwd, launchOpts);
-    if (!choice) return;
+    if (!choice) return null;
     Object.assign(launchOpts, choice);
   } else if (target === 'pi' || target === 'antigravity') {
     if (launchOpts.model === undefined) {
@@ -1634,6 +2263,7 @@ async function openSession(target, title, options = {}) {
 
   const pane = document.createElement('div');
   pane.className = 'terminal-pane';
+  pane.hidden = !shouldSelect;
   $('terminals').append(pane);
 
   const termTheme = activeTheme.terminal || activeTheme.theme;
@@ -1650,18 +2280,23 @@ async function openSession(target, title, options = {}) {
   terminal.loadAddon(fit);
   terminal.open(pane);
 
-  const cli = getCliById(target);
+  const cli = getCliById(target) || (typeof CLI_FALLBACK_META !== 'undefined' ? CLI_FALLBACK_META[target] : null);
   const wrapper = document.createElement('div');
   wrapper.className = 'session-tab';
-  wrapper.dataset.agentState = 'running';
+  wrapper.dataset.agentState = isLazy ? 'paused' : 'running';
   wrapper.dataset.unread = 'false';
+  wrapper.dataset.lazy = String(isLazy);
 
-  const tab = button('', () => selectSession(session));
+  const tab = button('', () => {
+    const wasLazy = session.lazy;
+    selectSession(session);
+    if (wasLazy) activateLazySession(session);
+  });
   tab.className = 'session-tab-btn';
   tab.title = sessionCwd ? `${title} · ${sessionCwd}` : title;
   const dot = textSpan('conv-dot', '');
-  dot.dataset.ended = 'false';
-  dot.dataset.agentState = 'running';
+  dot.dataset.ended = String(isLazy);
+  dot.dataset.agentState = isLazy ? 'paused' : 'running';
   const titleEl = textSpan('session-tab-title', title);
   tab.append(dot);
   if (cli) {
@@ -1674,10 +2309,16 @@ async function openSession(target, title, options = {}) {
 
   const closeBtn = button('', () => requestCloseSession(session));
   closeBtn.className = 'close';
-  closeBtn.disabled = true;
+  closeBtn.disabled = !isLazy;
   closeBtn.setAttribute('aria-label', `关闭 ${title} 会话`);
   closeBtn.append(createSvgIcon(ICONS.close, 11));
   wrapper.append(tab, closeBtn);
+  if (!isLazy && !motionPreference.matches) {
+    wrapper.classList.add('is-entering');
+    const clearEntering = () => wrapper.classList.remove('is-entering');
+    wrapper.addEventListener('animationend', clearEntering, { once: true });
+    setTimeout(clearEntering, 280);
+  }
   $('session-list').append(wrapper);
 
   const session = {
@@ -1688,10 +2329,13 @@ async function openSession(target, title, options = {}) {
     operation: launchOpts.operation,
     mode: launchOpts.mode || 'new',
     resumeId: launchOpts.resumeId || '',
+    resolvedSessionRef: launchOpts.resumeId || '',
     model: launchOpts.model,
     effort: launchOpts.effort,
     title,
     cwd: sessionCwd,
+    startedAtMs: Date.now(),
+    contextUsage: null,
     gitBranch: getGitBranch(sessionCwd),
     pane,
     wrapper,
@@ -1701,8 +2345,12 @@ async function openSession(target, title, options = {}) {
     closeBtn,
     terminal,
     fit,
-    status: '正在启动终端…',
-    agentState: 'running',
+    status: isLazy ? '' : '正在启动终端…',
+    agentState: isLazy ? 'paused' : 'running',
+    lazy: isLazy,
+    activating: false,
+    lazyOverlay: null,
+    lazyResumeBtn: null,
     unread: false,
     exitCode: null,
     bytesSinceInput: 0,
@@ -1719,11 +2367,33 @@ async function openSession(target, title, options = {}) {
     acknowledgedToMain: 0,
   };
   sessions.set(id, session);
-  selectSession(session);
+  if (isLazy) {
+    createLazyOverlay(session);
+  }
+  if (shouldSelect) {
+    selectSession(session);
+  } else {
+    updateSessionBadge();
+    saveOpenSessionsState();
+  }
 
   tab.addEventListener('dblclick', (event) => {
     event.preventDefault();
     beginRenameTab(session);
+  });
+
+  wrapper.addEventListener('mousedown', (event) => {
+    if (event.button === 1) event.preventDefault();
+  });
+  wrapper.addEventListener('auxclick', (event) => {
+    if (event.button === 1) {
+      event.preventDefault();
+      requestCloseSession(session);
+    }
+  });
+  wrapper.addEventListener('contextmenu', (event) => {
+    event.preventDefault();
+    openTabContextMenu(session, event);
   });
 
   bindTerminalTools(session);
@@ -1768,11 +2438,63 @@ async function openSession(target, title, options = {}) {
 
   terminal.onData((data) => sendInput(session, data));
   terminal.onResize(({ cols, rows }) => {
-    window.motion.resize(session.id, cols, rows);
+    if (!session.lazy) window.motion.resize(session.id, cols, rows);
     if (session === active) updateStatusBar();
   });
 
-  await startSessionProcess(session);
+  if (!isLazy) {
+    await startSessionProcess(session);
+  }
+  return session;
+}
+
+async function restoreSavedSessions() {
+  if (initialSessionsRestored) return;
+  initialSessionsRestored = true;
+  const saved = loadJson('motion-open-sessions', null);
+  const items = Array.isArray(saved?.sessions) ? saved.sessions.slice(0, maxSessions) : [];
+  if (!items.length || sessions.size > 0) return;
+
+  const restored = [];
+  for (const item of items) {
+    if (!item || typeof item.target !== 'string' || !item.target) continue;
+    const target = item.target;
+    const title = (typeof item.title === 'string' && item.title.trim()) ? item.title.trim() : target;
+    const cwd = (typeof item.cwd === 'string' && item.cwd.trim()) ? item.cwd.trim() : (activeProject || homeDir);
+    const created = await openSession(target, title, {
+      lazy: true,
+      select: false,
+      cwd,
+      shellId: item.shellId || undefined,
+      mode: target === 'shell' ? 'new' : (item.resumeId ? 'resume' : (item.mode || 'continue')),
+      resumeId: item.resumeId || '',
+      model: item.model || undefined,
+      effort: item.effort || undefined,
+    });
+    if (created) restored.push(created);
+  }
+
+  if (restored.length) {
+    const idx = Number.isInteger(saved?.activeIndex)
+      ? Math.max(0, Math.min(restored.length - 1, saved.activeIndex))
+      : 0;
+    selectSession(restored[idx]);
+  }
+}
+
+function scheduleHistoryRefresh(delayMs = 1200) {
+  clearTimeout(historyRefreshTimer);
+  historyRefreshTimer = setTimeout(async () => {
+    historyRefreshTimer = null;
+    try {
+      const historyInfo = await window.motion.history();
+      if (historyInfo && Array.isArray(historyInfo.conversations)) {
+        historyConversations = historyInfo.conversations;
+        discoveredProjects = Array.isArray(historyInfo.discoveredProjects) ? historyInfo.discoveredProjects : [];
+        renderProjectTree();
+      }
+    } catch { /* ignore transient history scan errors */ }
+  }, delayMs);
 }
 
 window.motion.onData((id, data, bytes) => {
@@ -1798,6 +2520,10 @@ window.motion.onData((id, data, bytes) => {
         if (!session.ended && !session.disposed && session.hadSubstantialOutput) {
           setSessionAgentState(session, 'idle');
           maybeNotifySession(session, 'idle');
+          scheduleHistoryRefresh(1200);
+        }
+        if (session === active && !session.disposed) {
+          contextUsage?.onSessionIdle(session);
         }
       }, idleTurnDelayMs);
     }
@@ -1839,6 +2565,10 @@ window.motion.onExit(async (id, code) => {
   maybeNotifySession(session, nextState, { code });
   renderProjectTree();
   updateStatusBar();
+  contextUsage?.onSessionStateChanged(session);
+  if (!session.operation && session.target !== 'shell') {
+    scheduleHistoryRefresh(600);
+  }
 });
 
 if (typeof window.motion?.onFocusSession === 'function') {
@@ -1857,7 +2587,9 @@ window.addEventListener('focus', () => {
 });
 
 new ResizeObserver(() => {
-  if (!$('terminal').hidden) active?.fit.fit();
+  if (!$('terminal').hidden && !$('workspace').classList.contains('is-resizing')) {
+    active?.fit.fit();
+  }
 }).observe($('terminals'));
 
 /* Command Palette */
@@ -1977,6 +2709,30 @@ const commandPalette = createCommandPalette({
         },
       });
     }
+    items.push(
+      {
+        group: '终端主题',
+        label: '切换液态玻璃',
+        sub: selectedMaterial === 'glass' ? '当前已启用' : '启用磨砂与原生 Mica 材质',
+        glyph: '◇',
+        keywords: 'material glass liquid mica blur 液态玻璃 材质',
+        run: () => {
+          setMaterialMode('glass');
+          showMotionToast('已切换为液态玻璃材质', { tone: 'info' });
+        },
+      },
+      {
+        group: '终端主题',
+        label: '切换经典纯色',
+        sub: selectedMaterial === 'solid' ? '当前已启用' : '使用高对比度经典纯色界面',
+        glyph: '◼',
+        keywords: 'material solid classic opaque 经典纯色 材质',
+        run: () => {
+          setMaterialMode('solid');
+          showMotionToast('已切换为经典纯色材质', { tone: 'info' });
+        },
+      },
+    );
 
     items.push(
       {
@@ -2171,6 +2927,7 @@ async function loadCatalog() {
   renderNewConvPopover();
   renderEmptyStateActions();
   renderProjectTree();
+  contextUsage?.renderCapsule(active);
 
   checkPublicVersions();
   renderVersionList();
@@ -2202,15 +2959,28 @@ async function refreshWorkspaceData() {
   }
   if (!initialExpandedResolved && activeProject) {
     initialExpandedResolved = true;
-    expandedProjects.add(normalizeKey(activeProject));
+    const activeKey = normalizeKey(activeProject);
+    if (!hasSavedExpandedProjects) {
+      expandedProjects.add(activeKey);
+    }
+    if (!hasSavedExpandedHistory) {
+      expandedHistoryProjects.add(activeKey);
+    }
+    saveTreeExpandState();
   }
 
   syncProjectHeaders();
   renderNewConvPopover();
   renderEmptyStateActions();
   renderProjectTree();
+  await restoreSavedSessions();
   await refreshGitBranches();
 }
+
+window.addEventListener('beforeunload', () => {
+  saveTreeExpandState();
+  saveOpenSessionsState();
+});
 
 /* Global Keyboard Shortcuts */
 document.addEventListener('keydown', (event) => {
@@ -2374,8 +3144,11 @@ document.querySelectorAll('.filter-pill').forEach((btn) => {
 
 /* Hydration */
 initWorkspaceUI();
+initSidebarResizer();
 syncSidebarState();
 applyAppearance();
+initGlassSheen();
+initSlidingIndicators();
 updateSessionBadge();
 refreshWorkspaceData();
 refreshCatalog();

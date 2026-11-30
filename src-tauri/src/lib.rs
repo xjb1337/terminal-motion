@@ -1,6 +1,7 @@
 pub mod cli_catalog;
 pub mod clipboard;
 pub mod conpty;
+pub mod context_usage;
 pub mod env;
 pub mod history;
 pub mod pty;
@@ -9,16 +10,22 @@ pub mod window_state;
 pub mod workspace;
 
 use cli_catalog::{CatalogItemResponse, CLI_CATALOG};
+use context_usage::{
+    ContextUsageCache, ContextUsageRequest, ContextUsageSnapshot, ContextUsageWatcher,
+};
 use env::{
-    encode_ps_command, find_cli, home_dir, is_directory, powershell_exe, read_cli_version,
-    EnvCache, ShellSummary, ShellsResponse, CREATE_NO_WINDOW,
+    encode_ps_command, find_cli, home_dir, is_directory, powershell_exe, quote_ps,
+    read_cli_version, system_root, EnvCache, ShellSummary, ShellsResponse, CREATE_NO_WINDOW,
 };
 use history::{read_git_branch, scan_all_history, HistoryResponse};
 use pty::{SessionManager, StartRequest};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
 use std::sync::Mutex;
 use std::time::Duration;
 use tauri::webview::PageLoadEvent;
@@ -26,14 +33,16 @@ use tauri::window::Color;
 use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, State, Theme, UserAttentionType, WindowEvent};
 use tauri_plugin_dialog::DialogExt;
 use window_state::{
-    apply_windows_styling, apply_windows_theme, read_window_state, save_window_state,
-    valid_window_coord, WindowState,
+    apply_windows_backdrop, apply_windows_styling, apply_windows_theme, read_window_state,
+    save_window_state, valid_window_coord, WindowState,
 };
 use workspace::{branches, create_project, release_versions, switch_branch, CreateProjectArgs};
 
 pub struct AppState {
     pub env_cache: EnvCache,
     pub sessions: SessionManager,
+    pub context_usage_cache: ContextUsageCache,
+    pub context_usage_watcher: ContextUsageWatcher,
     pub last_normal_bounds: Mutex<WindowState>,
 }
 
@@ -42,6 +51,8 @@ impl Default for AppState {
         Self {
             env_cache: EnvCache::default(),
             sessions: SessionManager::default(),
+            context_usage_cache: ContextUsageCache::default(),
+            context_usage_watcher: ContextUsageWatcher::default(),
             last_normal_bounds: Mutex::new(read_window_state()),
         }
     }
@@ -108,6 +119,35 @@ async fn motion_history() -> Result<HistoryResponse, String> {
     tokio::task::spawn_blocking(move || scan_all_history(&home))
         .await
         .map_err(|_| "历史记录扫描失败。".to_string())
+}
+
+#[tauri::command]
+async fn motion_context_usage(
+    state: State<'_, AppState>,
+    req: ContextUsageRequest,
+) -> Result<ContextUsageSnapshot, String> {
+    let home = PathBuf::from(home_dir());
+    let cache = state.context_usage_cache.clone();
+    tokio::task::spawn_blocking(move || cache.query(&home, &req))
+        .await
+        .map_err(|_| "上下文用量读取失败。".to_string())
+}
+
+#[tauri::command]
+fn motion_watch_context_usage(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    req: ContextUsageRequest,
+) {
+    let home = PathBuf::from(home_dir());
+    state
+        .context_usage_watcher
+        .watch(app, state.context_usage_cache.clone(), home, req);
+}
+
+#[tauri::command]
+fn motion_unwatch_context_usage(state: State<'_, AppState>) {
+    state.context_usage_watcher.stop();
 }
 
 #[tauri::command]
@@ -277,6 +317,8 @@ struct ThemePayload {
     #[serde(default)]
     #[allow(dead_code)]
     symbol_color: Option<String>,
+    #[serde(default)]
+    material: Option<String>,
 }
 
 fn sanitize_notification_text(raw: &str, max_chars: usize) -> String {
@@ -356,6 +398,8 @@ fn motion_resize(state: State<'_, AppState>, id: u64, cols: i64, rows: i64) {
 #[tauri::command]
 fn motion_close(state: State<'_, AppState>, id: u64) {
     state.sessions.close_session(id);
+    state.context_usage_watcher.stop_if_session(id);
+    state.context_usage_cache.evict_session(id);
 }
 
 #[tauri::command]
@@ -439,15 +483,286 @@ if ($ev -and $ev.SourceIdentifier -eq 'TmToastActivated') {
 
 #[tauri::command]
 fn motion_set_theme(app: AppHandle, payload: ThemePayload) -> Result<Value, String> {
+    let mut native_mica = false;
     if let Some(window) = app.get_webview_window("main") {
         let is_light = matches!(payload.mode.as_deref(), Some("light"));
         let _ = window.set_theme(Some(if is_light { Theme::Light } else { Theme::Dark }));
         apply_windows_theme(&window, !is_light);
-        if let Some(bg) = payload.bg.as_deref().and_then(parse_hex_color) {
+        let want_glass = payload.material.as_deref() != Some("solid");
+        native_mica = apply_windows_backdrop(&window, want_glass);
+        if want_glass && native_mica {
+            let _ = window.set_background_color(Some(Color(0, 0, 0, 0)));
+        } else {
+            let bg = payload
+                .bg
+                .as_deref()
+                .and_then(parse_hex_color)
+                .unwrap_or(if is_light {
+                    Color(246, 246, 247, 255)
+                } else {
+                    Color(11, 12, 14, 255)
+                });
             let _ = window.set_background_color(Some(bg));
         }
     }
-    Ok(json!({ "ok": true }))
+    Ok(json!({ "ok": true, "nativeMica": native_mica }))
+}
+
+fn is_valid_http_url(candidate: &str) -> bool {
+    let lower = candidate.to_ascii_lowercase();
+    if !(lower.starts_with("http://") || lower.starts_with("https://")) {
+        return false;
+    }
+    if candidate
+        .chars()
+        .any(|c| c.is_control() || c.is_whitespace() || matches!(c, '"' | '<' | '>' | '`' | '|'))
+    {
+        return false;
+    }
+    let after_scheme = candidate.split_once("://").map(|(_, rest)| rest).unwrap_or("");
+    let authority = after_scheme.split(['/', '?', '#']).next().unwrap_or("");
+    !authority.is_empty()
+}
+
+fn normalize_local_path(path: PathBuf) -> PathBuf {
+    match std::fs::canonicalize(&path) {
+        Ok(canon) => {
+            let text = canon.to_string_lossy();
+            if let Some(stripped) = text.strip_prefix(r"\\?\UNC\") {
+                PathBuf::from(format!(r"\\{stripped}"))
+            } else if let Some(stripped) = text.strip_prefix(r"\\?\") {
+                PathBuf::from(stripped)
+            } else {
+                canon
+            }
+        }
+        Err(_) => path,
+    }
+}
+
+fn resolve_target_path(raw: &str, cwd: Option<&str>) -> Option<PathBuf> {
+    let cleaned = raw.trim().trim_matches(|c| c == '"' || c == '\'').trim();
+    if cleaned.is_empty() || cleaned.chars().any(|c| c.is_control()) {
+        return None;
+    }
+
+    if cleaned == "~" {
+        return Some(PathBuf::from(home_dir()));
+    }
+    if let Some(rest) = cleaned.strip_prefix("~/").or_else(|| cleaned.strip_prefix("~\\")) {
+        return Some(PathBuf::from(home_dir()).join(rest));
+    }
+
+    let candidate = PathBuf::from(cleaned);
+    if candidate.is_absolute() {
+        Some(candidate)
+    } else {
+        let base = cwd
+            .map(str::trim)
+            .filter(|dir| is_directory(dir))
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(home_dir()));
+        Some(base.join(candidate))
+    }
+}
+
+fn format_editor_location(path: &str, line: Option<u32>, col: Option<u32>) -> String {
+    match (line.filter(|&l| l > 0), col.filter(|&c| c > 0)) {
+        (Some(l), Some(c)) => format!("{path}:{l}:{c}"),
+        (Some(l), None) => format!("{path}:{l}"),
+        _ => path.to_string(),
+    }
+}
+
+#[cfg(windows)]
+fn shell_open_target(target: &str) -> Result<(), String> {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+    let op: Vec<u16> = OsStr::new("open")
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let file: Vec<u16> = OsStr::new(target)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+
+    let result = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            op.as_ptr(),
+            file.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    if (result as isize) <= 32 {
+        return Err("系统无法打开目标".to_string());
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn shell_open_target(_target: &str) -> Result<(), String> {
+    Err("当前系统暂不支持此操作".to_string())
+}
+
+#[cfg(windows)]
+fn open_in_explorer(path: &Path) -> Result<(), String> {
+    let explorer = PathBuf::from(system_root()).join("explorer.exe");
+    let program = if explorer.is_file() {
+        explorer.to_string_lossy().into_owned()
+    } else {
+        "explorer.exe".to_string()
+    };
+    let mut cmd = std::process::Command::new(program);
+    cmd.arg(path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW);
+    cmd.spawn()
+        .map(|_| ())
+        .map_err(|_| "无法在资源管理器中打开目录".to_string())
+}
+
+#[cfg(not(windows))]
+fn open_in_explorer(_path: &Path) -> Result<(), String> {
+    Err("当前系统暂不支持此操作".to_string())
+}
+
+fn open_in_editor(
+    editor_path: &str,
+    location: &str,
+    env: &HashMap<String, String>,
+) -> Result<(), String> {
+    let is_exe = editor_path.to_ascii_lowercase().ends_with(".exe");
+    let mut cmd = if is_exe {
+        let mut c = std::process::Command::new(editor_path);
+        c.args(["-g", location]);
+        c
+    } else {
+        let script = format!("& {} '-g' {}", quote_ps(editor_path), quote_ps(location));
+        let mut c = std::process::Command::new(powershell_exe());
+        c.args([
+            "-NoLogo",
+            "-NoProfile",
+            "-NonInteractive",
+            "-EncodedCommand",
+            &encode_ps_command(&script),
+        ]);
+        c
+    };
+
+    cmd.env_clear()
+        .envs(env)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+
+    cmd.spawn()
+        .map(|_| ())
+        .map_err(|_| "无法启动编辑器".to_string())
+}
+
+#[tauri::command]
+async fn motion_open_target(
+    state: State<'_, AppState>,
+    target: String,
+    cwd: Option<String>,
+    line: Option<u32>,
+    col: Option<u32>,
+) -> Result<Value, String> {
+    let trimmed = target.trim();
+    if trimmed.is_empty() || trimmed.len() > 4096 || trimmed.chars().any(|c| c.is_control()) {
+        return Ok(json!({ "ok": false, "error": "目标地址无效" }));
+    }
+
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("http://") || lower.starts_with("https://") {
+        if !is_valid_http_url(trimmed) {
+            return Ok(json!({ "ok": false, "error": "链接格式无效" }));
+        }
+        let url = trimmed.to_string();
+        let opened = tokio::task::spawn_blocking(move || shell_open_target(&url))
+            .await
+            .map_err(|_| "无法打开链接".to_string())?;
+        return match opened {
+            Ok(()) => Ok(json!({ "ok": true, "openedWith": "browser" })),
+            Err(error) => Ok(json!({ "ok": false, "error": error })),
+        };
+    }
+
+    let Some(candidate) = resolve_target_path(trimmed, cwd.as_deref()) else {
+        return Ok(json!({ "ok": false, "error": "路径无效" }));
+    };
+
+    if !candidate.exists() {
+        return Ok(json!({ "ok": false, "error": "路径不存在" }));
+    }
+
+    let resolved = normalize_local_path(candidate);
+    let resolved_str = resolved.to_string_lossy().into_owned();
+
+    if resolved.is_dir() {
+        let dir = resolved.clone();
+        let opened = tokio::task::spawn_blocking(move || open_in_explorer(&dir))
+            .await
+            .map_err(|_| "无法打开目录".to_string())?;
+        return match opened {
+            Ok(()) => Ok(json!({
+                "ok": true,
+                "openedWith": "explorer",
+                "path": resolved_str
+            })),
+            Err(error) => Ok(json!({ "ok": false, "error": error })),
+        };
+    }
+
+    if resolved.is_file() {
+        let env = state.env_cache.terminal_environment(false).await;
+        let editor = find_cli("cursor", &env)
+            .map(|p| ("cursor", p))
+            .or_else(|| find_cli("code", &env).map(|p| ("code", p)));
+
+        if let Some((editor_name, editor_path)) = editor {
+            let location = format_editor_location(&resolved_str, line, col);
+            let env_clone = env.clone();
+            let opened = tokio::task::spawn_blocking(move || {
+                open_in_editor(&editor_path, &location, &env_clone)
+            })
+            .await
+            .map_err(|_| "无法启动编辑器".to_string())?;
+            if opened.is_ok() {
+                return Ok(json!({
+                    "ok": true,
+                    "openedWith": editor_name,
+                    "path": resolved_str
+                }));
+            }
+        }
+
+        let target_file = resolved_str.clone();
+        let opened = tokio::task::spawn_blocking(move || shell_open_target(&target_file))
+            .await
+            .map_err(|_| "无法打开文件".to_string())?;
+        return match opened {
+            Ok(()) => Ok(json!({
+                "ok": true,
+                "openedWith": "system",
+                "path": resolved_str
+            })),
+            Err(error) => Ok(json!({ "ok": false, "error": error })),
+        };
+    }
+
+    Ok(json!({ "ok": false, "error": "路径不存在" }))
 }
 
 pub fn run() {
@@ -457,6 +772,7 @@ pub fn run() {
         .on_page_load(|window, payload| {
             if matches!(payload.event(), PageLoadEvent::Started) {
                 let state = window.state::<AppState>();
+                state.context_usage_watcher.stop();
                 state.sessions.close_all();
             }
         })
@@ -530,9 +846,11 @@ pub fn run() {
                                 }
                                 save_window_state(&guard);
                             }
+                            state.context_usage_watcher.stop();
                             state.sessions.close_all();
                         }
                         WindowEvent::Destroyed => {
+                            state.context_usage_watcher.stop();
                             state.sessions.close_all();
                         }
                         _ => {}
@@ -545,6 +863,9 @@ pub fn run() {
             motion_catalog,
             motion_shells,
             motion_history,
+            motion_context_usage,
+            motion_watch_context_usage,
+            motion_unwatch_context_usage,
             motion_git_branches,
             motion_pick_directory,
             motion_workspace,
@@ -556,7 +877,55 @@ pub fn run() {
             motion_acknowledge_output,
             motion_notify,
             motion_set_theme,
+            motion_open_target,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Terminal Motion");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validates_http_urls_strictly() {
+        assert!(is_valid_http_url("https://example.com/path?a=1&b=2#top"));
+        assert!(is_valid_http_url("HTTP://localhost:3000/test"));
+        assert!(!is_valid_http_url("https://"));
+        assert!(!is_valid_http_url("javascript:alert(1)"));
+        assert!(!is_valid_http_url("file:///C:/Windows/System32/cmd.exe"));
+        assert!(!is_valid_http_url("https://example.com/foo bar"));
+        assert!(!is_valid_http_url("https://example.com/\"bad\""));
+        assert!(!is_valid_http_url("https://example.com/\nfoo"));
+    }
+
+    #[test]
+    fn formats_editor_locations() {
+        assert_eq!(
+            format_editor_location(r"E:\terminal\src\lib.rs", Some(42), Some(10)),
+            r"E:\terminal\src\lib.rs:42:10"
+        );
+        assert_eq!(
+            format_editor_location(r"E:\terminal\src\lib.rs", Some(42), None),
+            r"E:\terminal\src\lib.rs:42"
+        );
+        assert_eq!(
+            format_editor_location(r"E:\terminal\src\lib.rs", Some(0), Some(5)),
+            r"E:\terminal\src\lib.rs"
+        );
+        assert_eq!(
+            format_editor_location(r"E:\terminal\src\lib.rs", None, Some(5)),
+            r"E:\terminal\src\lib.rs"
+        );
+    }
+
+    #[test]
+    fn resolves_relative_and_quoted_paths() {
+        let base = std::env::temp_dir();
+        let base_str = base.to_string_lossy().into_owned();
+        let resolved = resolve_target_path("\"sub/file.rs\"", Some(&base_str)).unwrap();
+        assert_eq!(resolved, base.join("sub/file.rs"));
+        assert!(resolve_target_path("   ", Some(&base_str)).is_none());
+        assert!(resolve_target_path("bad\x00path", Some(&base_str)).is_none());
+    }
 }

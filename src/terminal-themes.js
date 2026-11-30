@@ -36,6 +36,20 @@ const TERMINAL_THEMES = [
       titleBarBg: '#090a0c',
       titleBarSymbol: '#d0d6e0',
     },
+    glass: {
+      bg: 'rgba(15, 16, 18, 0.72)',
+      bgElevated: 'rgba(21, 22, 26, 0.78)',
+      chromeBg: 'rgba(9, 10, 12, 0.78)',
+      sidebarBg: 'rgba(15, 16, 18, 0.76)',
+      micaChromeBg: 'rgba(9, 10, 12, 0.42)',
+      micaSidebarBg: 'rgba(15, 16, 18, 0.46)',
+      border: 'rgba(255, 255, 255, 0.095)',
+      borderStrong: 'rgba(255, 255, 255, 0.15)',
+      specular: 'rgba(255, 255, 255, 0.18)',
+      specularSoft: 'rgba(255, 255, 255, 0.08)',
+      sheen: 'rgba(255, 255, 255, 0.1)',
+      shadow: '0 10px 30px -8px rgba(0, 0, 0, 0.5), 0 2px 6px rgba(0, 0, 0, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.18)',
+    },
     terminal: {
       background: '#0a0b0d',
       foreground: '#eef1f4',
@@ -96,6 +110,20 @@ const TERMINAL_THEMES = [
       termBg: '#13151f',
       titleBarBg: '#0e1018',
       titleBarSymbol: '#c0caf5',
+    },
+    glass: {
+      bg: 'rgba(19, 21, 31, 0.74)',
+      bgElevated: 'rgba(26, 29, 43, 0.8)',
+      chromeBg: 'rgba(14, 16, 24, 0.8)',
+      sidebarBg: 'rgba(19, 21, 31, 0.78)',
+      micaChromeBg: 'rgba(14, 16, 24, 0.44)',
+      micaSidebarBg: 'rgba(19, 21, 31, 0.48)',
+      border: 'rgba(192, 202, 245, 0.11)',
+      borderStrong: 'rgba(192, 202, 245, 0.17)',
+      specular: 'rgba(214, 224, 255, 0.2)',
+      specularSoft: 'rgba(192, 202, 245, 0.09)',
+      sheen: 'rgba(192, 202, 245, 0.11)',
+      shadow: '0 10px 30px -8px rgba(4, 6, 16, 0.54), 0 2px 6px rgba(4, 6, 16, 0.28), inset 0 1px 0 rgba(214, 224, 255, 0.2)',
     },
     terminal: {
       background: '#13151f',
@@ -158,6 +186,20 @@ const TERMINAL_THEMES = [
       titleBarBg: '#11111b',
       titleBarSymbol: '#cdd6f4',
     },
+    glass: {
+      bg: 'rgba(24, 24, 37, 0.74)',
+      bgElevated: 'rgba(30, 30, 46, 0.8)',
+      chromeBg: 'rgba(17, 17, 27, 0.8)',
+      sidebarBg: 'rgba(24, 24, 37, 0.78)',
+      micaChromeBg: 'rgba(17, 17, 27, 0.44)',
+      micaSidebarBg: 'rgba(24, 24, 37, 0.48)',
+      border: 'rgba(205, 214, 244, 0.11)',
+      borderStrong: 'rgba(205, 214, 244, 0.17)',
+      specular: 'rgba(235, 225, 255, 0.2)',
+      specularSoft: 'rgba(205, 214, 244, 0.09)',
+      sheen: 'rgba(220, 210, 255, 0.11)',
+      shadow: '0 10px 30px -8px rgba(8, 8, 18, 0.52), 0 2px 6px rgba(8, 8, 18, 0.26), inset 0 1px 0 rgba(235, 225, 255, 0.2)',
+    },
     terminal: {
       background: '#181825',
       foreground: '#cdd6f4',
@@ -218,6 +260,20 @@ const TERMINAL_THEMES = [
       termBg: '#1e232c',
       titleBarBg: '#171b22',
       titleBarSymbol: '#d8dee9',
+    },
+    glass: {
+      bg: 'rgba(30, 35, 44, 0.74)',
+      bgElevated: 'rgba(37, 43, 55, 0.8)',
+      chromeBg: 'rgba(23, 27, 34, 0.8)',
+      sidebarBg: 'rgba(30, 35, 44, 0.78)',
+      micaChromeBg: 'rgba(23, 27, 34, 0.45)',
+      micaSidebarBg: 'rgba(30, 35, 44, 0.5)',
+      border: 'rgba(216, 222, 233, 0.12)',
+      borderStrong: 'rgba(216, 222, 233, 0.18)',
+      specular: 'rgba(236, 239, 244, 0.21)',
+      specularSoft: 'rgba(216, 222, 233, 0.09)',
+      sheen: 'rgba(226, 236, 246, 0.11)',
+      shadow: '0 10px 30px -8px rgba(10, 14, 20, 0.48), 0 2px 6px rgba(10, 14, 20, 0.24), inset 0 1px 0 rgba(236, 239, 244, 0.21)',
     },
     terminal: {
       background: '#1e232c',
@@ -280,6 +336,20 @@ const TERMINAL_THEMES = [
       titleBarBg: '#f0efe9',
       titleBarSymbol: '#26251e',
     },
+    glass: {
+      bg: 'rgba(255, 255, 254, 0.74)',
+      bgElevated: 'rgba(255, 255, 254, 0.84)',
+      chromeBg: 'rgba(244, 243, 238, 0.78)',
+      sidebarBg: 'rgba(242, 241, 235, 0.76)',
+      micaChromeBg: 'rgba(247, 246, 242, 0.48)',
+      micaSidebarBg: 'rgba(244, 243, 238, 0.54)',
+      border: 'rgba(38, 37, 30, 0.095)',
+      borderStrong: 'rgba(38, 37, 30, 0.145)',
+      specular: 'rgba(255, 255, 255, 0.92)',
+      specularSoft: 'rgba(255, 255, 255, 0.65)',
+      sheen: 'rgba(255, 255, 255, 0.42)',
+      shadow: '0 8px 24px -6px rgba(38, 37, 30, 0.09), 0 1px 3px rgba(38, 37, 30, 0.05), inset 0 1px 0 rgba(255, 255, 255, 0.92)',
+    },
     terminal: {
       background: '#fafaf7',
       foreground: '#26251e',
@@ -317,6 +387,11 @@ const LINE_HEIGHTS = [
   { id: 'relaxed', label: '舒展', value: 1.45 },
 ];
 
+const MATERIAL_MODES = [
+  { id: 'glass', label: '液态玻璃' },
+  { id: 'solid', label: '经典纯色' },
+];
+
 function resolveTerminalTheme(themeId) {
   if (themeId === 'system') {
     const prefersLight = typeof window !== 'undefined'
@@ -331,5 +406,6 @@ function resolveTerminalTheme(themeId) {
 if (typeof window !== 'undefined') {
   window.TERMINAL_THEMES = TERMINAL_THEMES;
   window.LINE_HEIGHTS = LINE_HEIGHTS;
+  window.MATERIAL_MODES = MATERIAL_MODES;
   window.resolveTerminalTheme = resolveTerminalTheme;
 }
