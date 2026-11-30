@@ -101,57 +101,27 @@ pub fn apply_windows_theme(window: &tauri::WebviewWindow, dark: bool) {
 pub fn apply_windows_theme(_window: &tauri::WebviewWindow, _dark: bool) {}
 
 #[cfg(windows)]
-pub fn apply_windows_backdrop(window: &tauri::WebviewWindow, glass: bool) -> bool {
+pub fn apply_windows_backdrop(window: &tauri::WebviewWindow, material: &str) -> &'static str {
     use windows_sys::Win32::Graphics::Dwm::{
         DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMSBT_MAINWINDOW, DWMSBT_NONE,
-        DWMWA_SYSTEMBACKDROP_TYPE,
+        DWMSBT_TRANSIENTWINDOW, DWMWA_SYSTEMBACKDROP_TYPE,
     };
     use windows_sys::Win32::UI::Controls::MARGINS;
 
     let Ok(hwnd) = window.hwnd() else {
-        return false;
+        return "none";
     };
     let hwnd = hwnd.0;
+    let reset = MARGINS {
+        cxLeftWidth: 0,
+        cxRightWidth: 0,
+        cyTopHeight: 0,
+        cyBottomHeight: 0,
+    };
 
-    if glass {
-        let extend = MARGINS {
-            cxLeftWidth: -1,
-            cxRightWidth: -1,
-            cyTopHeight: -1,
-            cyBottomHeight: -1,
-        };
-        let reset = MARGINS {
-            cxLeftWidth: 0,
-            cxRightWidth: 0,
-            cyTopHeight: 0,
-            cyBottomHeight: 0,
-        };
-        let backdrop: i32 = DWMSBT_MAINWINDOW;
-        unsafe {
-            let hr_margins = DwmExtendFrameIntoClientArea(hwnd, &extend);
-            if hr_margins != 0 {
-                return false;
-            }
-            let hr_backdrop = DwmSetWindowAttribute(
-                hwnd,
-                DWMWA_SYSTEMBACKDROP_TYPE as u32,
-                (&backdrop as *const i32).cast(),
-                std::mem::size_of::<i32>() as u32,
-            );
-            if hr_backdrop != 0 {
-                let _ = DwmExtendFrameIntoClientArea(hwnd, &reset);
-                return false;
-            }
-        }
-        true
-    } else {
+    let mode = material.trim().to_ascii_lowercase();
+    if mode == "solid" || mode == "none" {
         let backdrop: i32 = DWMSBT_NONE;
-        let reset = MARGINS {
-            cxLeftWidth: 0,
-            cxRightWidth: 0,
-            cyTopHeight: 0,
-            cyBottomHeight: 0,
-        };
         unsafe {
             let _ = DwmSetWindowAttribute(
                 hwnd,
@@ -161,13 +131,48 @@ pub fn apply_windows_backdrop(window: &tauri::WebviewWindow, glass: bool) -> boo
             );
             let _ = DwmExtendFrameIntoClientArea(hwnd, &reset);
         }
-        false
+        return "none";
     }
+
+    let extend = MARGINS {
+        cxLeftWidth: -1,
+        cxRightWidth: -1,
+        cyTopHeight: -1,
+        cyBottomHeight: -1,
+    };
+    let candidates: &[(&'static str, i32)] = if mode == "mica" {
+        &[("mica", DWMSBT_MAINWINDOW)]
+    } else {
+        // Default ("acrylic" / legacy "glass"): prefer Windows 11 Acrylic, fall back to Mica.
+        &[
+            ("acrylic", DWMSBT_TRANSIENTWINDOW),
+            ("mica", DWMSBT_MAINWINDOW),
+        ]
+    };
+
+    unsafe {
+        if DwmExtendFrameIntoClientArea(hwnd, &extend) != 0 {
+            return "none";
+        }
+        for &(name, backdrop) in candidates {
+            let hr = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_SYSTEMBACKDROP_TYPE as u32,
+                (&backdrop as *const i32).cast(),
+                std::mem::size_of::<i32>() as u32,
+            );
+            if hr == 0 {
+                return name;
+            }
+        }
+        let _ = DwmExtendFrameIntoClientArea(hwnd, &reset);
+    }
+    "none"
 }
 
 #[cfg(not(windows))]
-pub fn apply_windows_backdrop(_window: &tauri::WebviewWindow, _glass: bool) -> bool {
-    false
+pub fn apply_windows_backdrop(_window: &tauri::WebviewWindow, _material: &str) -> &'static str {
+    "none"
 }
 
 #[cfg(windows)]
@@ -189,7 +194,7 @@ pub fn apply_windows_styling(window: &tauri::WebviewWindow) {
             );
         }
     }
-    let _ = apply_windows_backdrop(window, true);
+    let _ = apply_windows_backdrop(window, "acrylic");
 }
 
 #[cfg(not(windows))]

@@ -4,7 +4,7 @@
   "private": true,
   "description": "Windows AI CLI launchpad and project conversation terminal workspace (Tauri + Rust)",
   "scripts": {
-    "check": "node --check src/tauri-bridge.js && node --check src/terminal-themes.js && node --check src/terminal-search.js && node --check src/terminal-tools.js && node --check src/command-palette.js && node --check src/context-usage.js && node --check src/workspace-ui.js && node --check src/collab-ui.js && node --check src/renderer.js",
+    "check": "node --check src/tauri-bridge.js && node --check src/terminal-themes.js && node --check src/answer-reader.js && node --check src/smooth-cursor.js && node --check src/terminal-search.js && node --check src/terminal-tools.js && node --check src/command-palette.js && node --check src/context-usage.js && node --check src/workspace-ui.js && node --check src/collab-ui.js && node --check src/renderer.js",
     "check:rust": "node scripts/cargo.js check --manifest-path src-tauri/Cargo.toml",
     "test:rust": "node scripts/cargo.js test --manifest-path src-tauri/Cargo.toml",
     "dev": "node scripts/cargo.js run --manifest-path src-tauri/Cargo.toml",

@@ -5,7 +5,7 @@ use serde::Serialize;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
-use std::io::{BufRead, BufReader, Read};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Component, Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::UNIX_EPOCH;
@@ -17,6 +17,11 @@ pub struct ConversationItem {
     pub cli_id: String,
     pub cwd: String,
     pub title: String,
+    pub summary: String,
+    pub first_prompt: String,
+    pub last_prompt: String,
+    pub last_reply: String,
+    pub turn_count: u32,
     pub updated_at: i64,
 }
 
@@ -49,23 +54,125 @@ fn whitespace_re() -> &'static Regex {
     RE.get_or_init(|| Regex::new(r"\s+").expect("valid whitespace regex"))
 }
 
-fn clean_snippet(raw: &str) -> String {
+fn fenced_code_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"(?s)```.*?```").expect("valid fenced_code regex"))
+}
+
+fn md_link_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"\[([^\]]+)\]\([^)]+\)").expect("valid md_link regex"))
+}
+
+fn md_decor_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"(?m)(^\s*#{1,6}\s+|^\s*[-*+>]\s+|^\s*\d+\.\s+|\s#{1,6}\s+|[*_`~]+)")
+            .expect("valid md_decor regex")
+    })
+}
+
+fn slash_cmd_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"^(?:/[A-Za-z0-9_-]+\s*)+").expect("valid slash_cmd regex"))
+}
+
+fn truncate_chars(text: &str, max_chars: usize) -> String {
+    if text.chars().count() > max_chars {
+        let head: String = text.chars().take(max_chars).collect();
+        format!("{head}…")
+    } else {
+        text.to_string()
+    }
+}
+
+fn clean_text_limit(raw: &str, max_chars: usize) -> String {
     let step1 = tag_pair_re().replace_all(raw, " ");
     let step2 = tag_single_re().replace_all(&step1, " ");
     let stripped = whitespace_re().replace_all(&step2, " ").trim().to_string();
     if stripped.is_empty() {
         return String::new();
     }
-    let char_count = stripped.chars().count();
-    if char_count > 64 {
-        let head: String = stripped.chars().take(64).collect();
-        format!("{head}…")
-    } else {
-        stripped
-    }
+    truncate_chars(&stripped, max_chars)
 }
 
-fn extract_user_request_text(raw: &str) -> String {
+fn clean_user_prompt(raw: &str, max_chars: usize) -> String {
+    let base = clean_text_limit(raw, max_chars + 48);
+    if base.is_empty() {
+        return String::new();
+    }
+    let without_slash = slash_cmd_re().replace(&base, "").trim().to_string();
+    let chosen = if without_slash.is_empty() { base } else { without_slash };
+    truncate_chars(&chosen, max_chars)
+}
+
+fn is_injected_prompt(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    trimmed.is_empty()
+        || trimmed.starts_with("# AGENTS.md")
+        || trimmed.starts_with("<environment_context>")
+        || trimmed.starts_with("<INSTRUCTIONS>")
+        || trimmed.starts_with("<user_instructions>")
+}
+
+fn is_trivial_opener(text: &str) -> bool {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    let lower = trimmed
+        .trim_matches(|c: char| matches!(c, '。' | '，' | '！' | '？' | '.' | ',' | '!' | '?' | ' '))
+        .to_ascii_lowercase();
+    if matches!(
+        lower.as_str(),
+        "继续" | "开始" | "好" | "好的" | "行" | "可以" | "确认" | "收到" | "明白" | "谢谢"
+            | "你好" | "嗯" | "对" | "是的" | "ok" | "okay" | "yes" | "go" | "continue"
+            | "start" | "hi" | "hello" | "thanks" | "1" | "2" | "3"
+    ) {
+        return true;
+    }
+    trimmed.chars().count() <= 3 && !trimmed.contains('/')
+}
+
+fn strip_politeness_lead(text: &str) -> &str {
+    const PREFIXES: &[&str] = &[
+        "好的，", "好的,", "好的！", "好的!", "好的 ", "收到，", "收到,", "收到！", "收到!",
+        "明白，", "明白,", "当然，", "当然,", "没问题，", "没问题,", "太好了，", "太好了！",
+        "Sure,", "Sure!", "Certainly,", "Got it,", "Got it!", "Okay,", "OK,",
+    ];
+    let mut cur = text.trim();
+    for _ in 0..2 {
+        let mut stripped = false;
+        for prefix in PREFIXES {
+            if let Some(rest) = cur.strip_prefix(prefix) {
+                cur = rest.trim();
+                stripped = true;
+                break;
+            }
+        }
+        if !stripped {
+            break;
+        }
+    }
+    cur
+}
+
+fn clean_assistant_summary(raw: &str, max_chars: usize) -> String {
+    let no_code = fenced_code_re().replace_all(raw, " [代码] ");
+    let no_tag_pair = tag_pair_re().replace_all(&no_code, " ");
+    let no_tag = tag_single_re().replace_all(&no_tag_pair, " ");
+    let no_links = md_link_re().replace_all(&no_tag, "$1");
+    let lead_stripped = strip_politeness_lead(&no_links);
+    let no_decor = md_decor_re().replace_all(lead_stripped, " ");
+    let collapsed = whitespace_re().replace_all(&no_decor, " ");
+    let trimmed = strip_politeness_lead(&collapsed);
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    truncate_chars(trimmed, max_chars)
+}
+
+fn extract_raw_user_request(raw: &str) -> String {
     if let Some(start) = raw.find("<USER_REQUEST>") {
         let after = &raw[start + "<USER_REQUEST>".len()..];
         let body = if let Some(end) = after.find("</USER_REQUEST>") {
@@ -73,40 +180,136 @@ fn extract_user_request_text(raw: &str) -> String {
         } else {
             after
         };
-        let cleaned = clean_snippet(body);
-        if !cleaned.is_empty() {
-            return cleaned;
+        let trimmed = body.trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_string();
         }
     }
-    clean_snippet(raw)
+    raw.trim().to_string()
 }
 
-fn extract_text_from_content(content: &Value) -> String {
+fn extract_raw_text_from_content(content: &Value) -> String {
     match content {
-        Value::String(s) => clean_snippet(s),
+        Value::String(s) => s.trim().to_string(),
         Value::Array(items) => {
+            let mut parts = Vec::new();
             for part in items {
                 match part {
                     Value::String(s) => {
-                        let text = clean_snippet(s);
-                        if !text.is_empty() {
-                            return text;
+                        let t = s.trim();
+                        if !t.is_empty() {
+                            parts.push(t);
                         }
                     }
                     Value::Object(map) => {
-                        if let Some(s) = map.get("text").and_then(Value::as_str) {
-                            let text = clean_snippet(s);
-                            if !text.is_empty() {
-                                return text;
+                        let kind = map.get("type").and_then(Value::as_str);
+                        if matches!(kind, None | Some("text" | "input_text" | "output_text")) {
+                            if let Some(s) = map.get("text").and_then(Value::as_str) {
+                                let t = s.trim();
+                                if !t.is_empty() {
+                                    parts.push(t);
+                                }
                             }
                         }
                     }
                     _ => {}
                 }
             }
-            String::new()
+            parts.join("\n")
         }
         _ => String::new(),
+    }
+}
+
+fn read_tail_lines(file_path: &Path, max_bytes: u64) -> Vec<String> {
+    let Ok(mut file) = File::open(file_path) else {
+        return Vec::new();
+    };
+    let Ok(meta) = file.metadata() else {
+        return Vec::new();
+    };
+    let len = meta.len();
+    if len == 0 {
+        return Vec::new();
+    }
+    let start = len.saturating_sub(max_bytes);
+    if start > 0 && file.seek(SeekFrom::Start(start)).is_err() {
+        return Vec::new();
+    }
+    let mut buf = Vec::with_capacity((len - start).min(max_bytes) as usize);
+    if file.read_to_end(&mut buf).is_err() {
+        return Vec::new();
+    }
+    let text = String::from_utf8_lossy(&buf);
+    let mut lines = text.lines();
+    if start > 0 {
+        // Drop potentially partial first line when starting mid-file.
+        lines.next();
+    }
+    lines.map(str::to_string).collect()
+}
+
+#[derive(Default)]
+struct DigestAcc {
+    first_prompt_raw: String,
+    first_substantive_prompt: String,
+    last_prompt: String,
+    last_reply: String,
+    turn_count: u32,
+}
+
+impl DigestAcc {
+    fn record_user(&mut self, raw: &str) {
+        if is_injected_prompt(raw) {
+            return;
+        }
+        let cleaned = clean_user_prompt(raw, 200);
+        if cleaned.is_empty() {
+            return;
+        }
+        self.turn_count = self.turn_count.saturating_add(1);
+        if self.first_prompt_raw.is_empty() {
+            self.first_prompt_raw = cleaned.clone();
+        }
+        if self.first_substantive_prompt.is_empty() && !is_trivial_opener(&cleaned) {
+            self.first_substantive_prompt = cleaned.clone();
+        }
+        if !is_trivial_opener(&cleaned) || self.last_prompt.is_empty() {
+            self.last_prompt = cleaned;
+        }
+    }
+
+    fn record_assistant(&mut self, raw: &str) {
+        let cleaned = clean_assistant_summary(raw, 260);
+        if !cleaned.is_empty() {
+            self.last_reply = cleaned;
+        }
+    }
+
+    fn finalize(self, fallback_title: &str) -> (String, String, String, String, String, u32) {
+        let chosen_first = if !self.first_substantive_prompt.is_empty() {
+            self.first_substantive_prompt
+        } else {
+            self.first_prompt_raw
+        };
+        let title = if chosen_first.is_empty() {
+            fallback_title.to_string()
+        } else {
+            truncate_chars(&chosen_first, 64)
+        };
+        let first_prompt = chosen_first;
+        let last_prompt = truncate_chars(&self.last_prompt, 180);
+        let last_reply = self.last_reply;
+
+        let summary = if !last_reply.is_empty() {
+            truncate_chars(&last_reply, 88)
+        } else if !last_prompt.is_empty() && last_prompt != first_prompt && last_prompt != title {
+            truncate_chars(&last_prompt, 88)
+        } else {
+            String::new()
+        };
+
+        (title, summary, first_prompt, last_prompt, last_reply, self.turn_count)
     }
 }
 
@@ -345,6 +548,70 @@ fn read_codex_lines(file_path: &Path) -> Vec<String> {
     lines
 }
 
+fn process_codex_obj(obj: &Value, id: &mut String, cwd: &mut String, updated_at: &mut i64, acc: &mut DigestAcc) {
+    let kind = obj.get("type").and_then(Value::as_str).unwrap_or("");
+    let payload = obj.get("payload");
+    if let Some(ts) = parse_timestamp_ms(
+        payload
+            .and_then(|p| p.get("timestamp"))
+            .and_then(Value::as_str)
+            .or_else(|| obj.get("timestamp").and_then(Value::as_str)),
+    ) {
+        *updated_at = (*updated_at).max(ts);
+    }
+    if kind == "session_meta" {
+        if let Some(p) = payload {
+            if id.is_empty() {
+                if let Some(s) = p
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .or_else(|| p.get("session_id").and_then(Value::as_str))
+                {
+                    if !s.is_empty() {
+                        *id = s.to_string();
+                    }
+                }
+            }
+            if cwd.is_empty() {
+                if let Some(s) = p.get("cwd").and_then(Value::as_str) {
+                    if !s.is_empty() {
+                        *cwd = normalize_cwd_display(s);
+                    }
+                }
+            }
+        }
+    } else if kind == "event_msg"
+        && payload
+            .and_then(|p| p.get("type"))
+            .and_then(Value::as_str)
+            == Some("user_message")
+    {
+        if let Some(p) = payload {
+            let msg = p
+                .get("message")
+                .and_then(Value::as_str)
+                .or_else(|| p.get("text").and_then(Value::as_str))
+                .unwrap_or("");
+            acc.record_user(msg);
+        }
+    } else if kind == "response_item" {
+        if let Some(p) = payload {
+            let role = p.get("role").and_then(Value::as_str).unwrap_or("");
+            if role == "user" {
+                if let Some(content) = p.get("content") {
+                    acc.record_user(&extract_raw_text_from_content(content));
+                }
+            } else if role == "assistant"
+                && p.get("phase").and_then(Value::as_str) != Some("commentary")
+            {
+                if let Some(content) = p.get("content") {
+                    acc.record_assistant(&extract_raw_text_from_content(content));
+                }
+            }
+        }
+    }
+}
+
 fn scan_codex_history(home_dir: &Path) -> Vec<ConversationItem> {
     let root = home_dir.join(".codex").join("sessions");
     let files = collect_recent_jsonl(&root, 4, 400, &[]);
@@ -353,86 +620,91 @@ fn scan_codex_history(home_dir: &Path) -> Vec<ConversationItem> {
     for (file, mtime_ms) in files {
         let mut id = String::new();
         let mut cwd = String::new();
-        let mut title = String::new();
         let mut updated_at = mtime_ms;
+        let mut acc = DigestAcc::default();
 
-        for line in read_codex_lines(&file) {
-            let Ok(obj) = serde_json::from_str::<Value>(&line) else {
+        let head_lines = read_codex_lines(&file);
+        for line in &head_lines {
+            let Ok(obj) = serde_json::from_str::<Value>(line) else {
                 continue;
             };
-            let kind = obj.get("type").and_then(Value::as_str).unwrap_or("");
-            let payload = obj.get("payload");
-            if kind == "session_meta" {
-                if let Some(p) = payload {
-                    if let Some(s) = p
-                        .get("id")
-                        .and_then(Value::as_str)
-                        .or_else(|| p.get("session_id").and_then(Value::as_str))
-                    {
-                        if !s.is_empty() {
-                            id = s.to_string();
-                        }
-                    }
-                    if let Some(s) = p.get("cwd").and_then(Value::as_str) {
-                        if !s.is_empty() {
-                            cwd = normalize_cwd_display(s);
-                        }
-                    }
-                    let ts = parse_timestamp_ms(
-                        p.get("timestamp")
-                            .and_then(Value::as_str)
-                            .or_else(|| obj.get("timestamp").and_then(Value::as_str)),
-                    );
-                    if let Some(ts) = ts {
-                        updated_at = updated_at.max(ts);
-                    }
-                }
-            } else if title.is_empty()
-                && kind == "event_msg"
-                && payload
-                    .and_then(|p| p.get("type"))
-                    .and_then(Value::as_str)
-                    == Some("user_message")
-            {
-                if let Some(p) = payload {
-                    let msg = p
-                        .get("message")
-                        .and_then(Value::as_str)
-                        .or_else(|| p.get("text").and_then(Value::as_str))
-                        .unwrap_or("");
-                    title = clean_snippet(msg);
-                }
-            } else if title.is_empty()
-                && kind == "response_item"
-                && payload
-                    .and_then(|p| p.get("role"))
-                    .and_then(Value::as_str)
-                    == Some("user")
-            {
-                if let Some(content) = payload.and_then(|p| p.get("content")) {
-                    title = extract_text_from_content(content);
-                }
+            process_codex_obj(&obj, &mut id, &mut cwd, &mut updated_at, &mut acc);
+        }
+
+        let file_len = fs::metadata(&file).map(|m| m.len()).unwrap_or(0);
+        if file_len > 256 * 1024 {
+            let mut tail_acc = DigestAcc::default();
+            for line in read_tail_lines(&file, 96 * 1024) {
+                let Ok(obj) = serde_json::from_str::<Value>(&line) else {
+                    continue;
+                };
+                process_codex_obj(&obj, &mut id, &mut cwd, &mut updated_at, &mut tail_acc);
             }
-            if !id.is_empty() && !cwd.is_empty() && !title.is_empty() {
-                break;
+            if !tail_acc.last_reply.is_empty() {
+                acc.last_reply = tail_acc.last_reply;
             }
+            if !tail_acc.last_prompt.is_empty() {
+                acc.last_prompt = tail_acc.last_prompt;
+            }
+            acc.turn_count = acc.turn_count.max(acc.turn_count.saturating_add(tail_acc.turn_count));
         }
 
         if !id.is_empty() {
+            let (title, summary, first_prompt, last_prompt, last_reply, turn_count) =
+                acc.finalize("Codex 对话");
             items.push(ConversationItem {
                 id,
                 cli_id: "codex".to_string(),
                 cwd,
-                title: if title.is_empty() {
-                    "Codex 对话".to_string()
-                } else {
-                    title
-                },
+                title,
+                summary,
+                first_prompt,
+                last_prompt,
+                last_reply,
+                turn_count,
                 updated_at,
             });
         }
     }
     items
+}
+
+fn process_claude_obj(obj: &Value, id: &mut String, cwd: &mut String, updated_at: &mut i64, acc: &mut DigestAcc) {
+    if obj.get("isSidechain").and_then(Value::as_bool).unwrap_or(false)
+        || obj.get("isMeta").and_then(Value::as_bool).unwrap_or(false)
+    {
+        return;
+    }
+    if id.is_empty() {
+        if let Some(s) = obj.get("sessionId").and_then(Value::as_str) {
+            if !s.is_empty() {
+                *id = s.to_string();
+            }
+        }
+    }
+    if cwd.is_empty() {
+        if let Some(s) = obj.get("cwd").and_then(Value::as_str) {
+            if !s.is_empty() {
+                *cwd = normalize_cwd_display(s);
+            }
+        }
+    }
+    if let Some(ts) = parse_timestamp_ms(obj.get("timestamp").and_then(Value::as_str)) {
+        *updated_at = (*updated_at).max(ts);
+    }
+    match obj.get("type").and_then(Value::as_str) {
+        Some("user") => {
+            if let Some(content) = obj.get("message").and_then(|m| m.get("content")) {
+                acc.record_user(&extract_raw_text_from_content(content));
+            }
+        }
+        Some("assistant") => {
+            if let Some(content) = obj.get("message").and_then(|m| m.get("content")) {
+                acc.record_assistant(&extract_raw_text_from_content(content));
+            }
+        }
+        _ => {}
+    }
 }
 
 fn scan_claude_history(home_dir: &Path) -> Vec<ConversationItem> {
@@ -441,14 +713,14 @@ fn scan_claude_history(home_dir: &Path) -> Vec<ConversationItem> {
     let mut items = Vec::new();
 
     for (file, mtime_ms) in files {
-        let head = read_head(&file, 32 * 1024);
+        let head = read_head(&file, 48 * 1024);
         if head.is_empty() {
             continue;
         }
         let mut id = String::new();
         let mut cwd = String::new();
-        let mut title = String::new();
         let mut updated_at = mtime_ms;
+        let mut acc = DigestAcc::default();
 
         for line in head.lines() {
             if line.trim().is_empty() {
@@ -457,51 +729,82 @@ fn scan_claude_history(home_dir: &Path) -> Vec<ConversationItem> {
             let Ok(obj) = serde_json::from_str::<Value>(line) else {
                 continue;
             };
-            if id.is_empty() {
-                if let Some(s) = obj.get("sessionId").and_then(Value::as_str) {
-                    if !s.is_empty() {
-                        id = s.to_string();
-                    }
-                }
+            process_claude_obj(&obj, &mut id, &mut cwd, &mut updated_at, &mut acc);
+        }
+
+        let file_len = fs::metadata(&file).map(|m| m.len()).unwrap_or(0);
+        if file_len > 48 * 1024 {
+            let mut tail_acc = DigestAcc::default();
+            for line in read_tail_lines(&file, 96 * 1024) {
+                let Ok(obj) = serde_json::from_str::<Value>(&line) else {
+                    continue;
+                };
+                process_claude_obj(&obj, &mut id, &mut cwd, &mut updated_at, &mut tail_acc);
             }
-            if cwd.is_empty() {
-                if let Some(s) = obj.get("cwd").and_then(Value::as_str) {
-                    if !s.is_empty() {
-                        cwd = normalize_cwd_display(s);
-                    }
-                }
+            if !tail_acc.last_reply.is_empty() {
+                acc.last_reply = tail_acc.last_reply;
             }
-            if title.is_empty()
-                && obj.get("type").and_then(Value::as_str) == Some("user")
-                && !obj.get("isMeta").and_then(Value::as_bool).unwrap_or(false)
-            {
-                if let Some(content) = obj.get("message").and_then(|m| m.get("content")) {
-                    title = extract_text_from_content(content);
-                }
+            if !tail_acc.last_prompt.is_empty() {
+                acc.last_prompt = tail_acc.last_prompt;
             }
-            if let Some(ts) = parse_timestamp_ms(obj.get("timestamp").and_then(Value::as_str)) {
-                updated_at = updated_at.max(ts);
-            }
-            if !id.is_empty() && !cwd.is_empty() && !title.is_empty() {
-                break;
-            }
+            acc.turn_count = acc.turn_count.saturating_add(tail_acc.turn_count);
         }
 
         if !id.is_empty() {
+            let (title, summary, first_prompt, last_prompt, last_reply, turn_count) =
+                acc.finalize("Claude Code 对话");
             items.push(ConversationItem {
                 id,
                 cli_id: "claude".to_string(),
                 cwd,
-                title: if title.is_empty() {
-                    "Claude Code 对话".to_string()
-                } else {
-                    title
-                },
+                title,
+                summary,
+                first_prompt,
+                last_prompt,
+                last_reply,
+                turn_count,
                 updated_at,
             });
         }
     }
     items
+}
+
+fn process_pi_obj(obj: &Value, cwd: &mut String, updated_at: &mut i64, acc: &mut DigestAcc) {
+    let kind = obj.get("type").and_then(Value::as_str).unwrap_or("");
+    let role = obj.get("role").and_then(Value::as_str).unwrap_or("");
+    if let Some(ts) = parse_timestamp_ms(obj.get("timestamp").and_then(Value::as_str)) {
+        *updated_at = (*updated_at).max(ts);
+    }
+    if kind == "session" {
+        if cwd.is_empty() {
+            if let Some(s) = obj.get("cwd").and_then(Value::as_str) {
+                if !s.is_empty() {
+                    *cwd = normalize_cwd_display(s);
+                }
+            }
+        }
+    } else if kind == "message" || role == "user" || role == "assistant" {
+        let msg = obj.get("message").unwrap_or(obj);
+        match msg.get("role").and_then(Value::as_str) {
+            Some("user") => {
+                if let Some(content) = msg.get("content") {
+                    acc.record_user(&extract_raw_text_from_content(content));
+                }
+            }
+            Some("assistant") => {
+                if !matches!(
+                    msg.get("stopReason").and_then(Value::as_str),
+                    Some("aborted" | "error")
+                ) {
+                    if let Some(content) = msg.get("content") {
+                        acc.record_assistant(&extract_raw_text_from_content(content));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 fn scan_pi_history(home_dir: &Path) -> Vec<ConversationItem> {
@@ -510,14 +813,14 @@ fn scan_pi_history(home_dir: &Path) -> Vec<ConversationItem> {
     let mut items = Vec::new();
 
     for (file, mtime_ms) in files {
-        let head = read_head(&file, 24 * 1024);
+        let head = read_head(&file, 32 * 1024);
         if head.is_empty() {
             continue;
         }
         let id = file.to_string_lossy().into_owned();
         let mut cwd = String::new();
-        let mut title = String::new();
         let mut updated_at = mtime_ms;
+        let mut acc = DigestAcc::default();
 
         for line in head.lines() {
             if line.trim().is_empty() {
@@ -526,39 +829,39 @@ fn scan_pi_history(home_dir: &Path) -> Vec<ConversationItem> {
             let Ok(obj) = serde_json::from_str::<Value>(line) else {
                 continue;
             };
-            let kind = obj.get("type").and_then(Value::as_str).unwrap_or("");
-            let role = obj.get("role").and_then(Value::as_str).unwrap_or("");
-            if kind == "session" {
-                if let Some(s) = obj.get("cwd").and_then(Value::as_str) {
-                    if !s.is_empty() {
-                        cwd = normalize_cwd_display(s);
-                    }
-                }
-                if let Some(ts) = parse_timestamp_ms(obj.get("timestamp").and_then(Value::as_str)) {
-                    updated_at = updated_at.max(ts);
-                }
-            } else if title.is_empty() && (kind == "message" || role == "user") {
-                let msg = obj.get("message").unwrap_or(&obj);
-                if msg.get("role").and_then(Value::as_str) == Some("user") {
-                    if let Some(content) = msg.get("content") {
-                        title = extract_text_from_content(content);
-                    }
-                }
-            }
-            if !cwd.is_empty() && !title.is_empty() {
-                break;
-            }
+            process_pi_obj(&obj, &mut cwd, &mut updated_at, &mut acc);
         }
 
+        let file_len = fs::metadata(&file).map(|m| m.len()).unwrap_or(0);
+        if file_len > 32 * 1024 {
+            let mut tail_acc = DigestAcc::default();
+            for line in read_tail_lines(&file, 96 * 1024) {
+                let Ok(obj) = serde_json::from_str::<Value>(&line) else {
+                    continue;
+                };
+                process_pi_obj(&obj, &mut cwd, &mut updated_at, &mut tail_acc);
+            }
+            if !tail_acc.last_reply.is_empty() {
+                acc.last_reply = tail_acc.last_reply;
+            }
+            if !tail_acc.last_prompt.is_empty() {
+                acc.last_prompt = tail_acc.last_prompt;
+            }
+            acc.turn_count = acc.turn_count.saturating_add(tail_acc.turn_count);
+        }
+
+        let (title, summary, first_prompt, last_prompt, last_reply, turn_count) =
+            acc.finalize("Pi 对话");
         items.push(ConversationItem {
             id,
             cli_id: "pi".to_string(),
             cwd,
-            title: if title.is_empty() {
-                "Pi 对话".to_string()
-            } else {
-                title
-            },
+            title,
+            summary,
+            first_prompt,
+            last_prompt,
+            last_reply,
+            turn_count,
             updated_at,
         });
     }
@@ -621,6 +924,35 @@ fn extract_antigravity_workspace(text: &str) -> Option<String> {
     None
 }
 
+fn process_antigravity_obj(
+    obj: &Value,
+    has_user_input: &mut bool,
+    cwd: &mut String,
+    updated_at: &mut i64,
+    acc: &mut DigestAcc,
+) {
+    let kind = obj.get("type").and_then(Value::as_str).unwrap_or("");
+    if let Some(ts) = parse_timestamp_ms(
+        obj.get("created_at")
+            .and_then(Value::as_str)
+            .or_else(|| obj.get("timestamp").and_then(Value::as_str)),
+    ) {
+        *updated_at = (*updated_at).max(ts);
+    }
+    let content = obj.get("content").and_then(Value::as_str).unwrap_or("");
+    if kind == "USER_INPUT" {
+        *has_user_input = true;
+        acc.record_user(&extract_raw_user_request(content));
+    } else if kind == "PLANNER_RESPONSE" && obj.get("tool_calls").is_none() {
+        acc.record_assistant(content);
+    }
+    if cwd.is_empty() && !content.is_empty() {
+        if let Some(ws) = extract_antigravity_workspace(content) {
+            *cwd = ws;
+        }
+    }
+}
+
 fn scan_antigravity_history(home_dir: &Path) -> Vec<ConversationItem> {
     let brain_dir = home_dir.join(".gemini").join("antigravity-cli").join("brain");
     let Ok(entries) = fs::read_dir(&brain_dir) else {
@@ -670,47 +1002,42 @@ fn scan_antigravity_history(home_dir: &Path) -> Vec<ConversationItem> {
         }
 
         let mut has_user_input = false;
-        let mut title = String::new();
         let mut cwd = String::new();
-        let mut no_workspace = false;
         let mut updated_at = mtime_ms;
+        let mut acc = DigestAcc::default();
 
-        for line in head.lines().take(20) {
+        for line in head.lines() {
             if line.trim().is_empty() {
                 continue;
             }
             let Ok(obj) = serde_json::from_str::<Value>(line) else {
                 continue;
             };
-            let kind = obj.get("type").and_then(Value::as_str).unwrap_or("");
-            if let Some(ts) = parse_timestamp_ms(
-                obj.get("created_at")
-                    .and_then(Value::as_str)
-                    .or_else(|| obj.get("timestamp").and_then(Value::as_str)),
-            ) {
-                updated_at = updated_at.max(ts);
+            process_antigravity_obj(&obj, &mut has_user_input, &mut cwd, &mut updated_at, &mut acc);
+        }
+
+        let file_len = fs::metadata(&transcript).map(|m| m.len()).unwrap_or(0);
+        if file_len > 64 * 1024 {
+            let mut tail_acc = DigestAcc::default();
+            for line in read_tail_lines(&transcript, 96 * 1024) {
+                let Ok(obj) = serde_json::from_str::<Value>(&line) else {
+                    continue;
+                };
+                process_antigravity_obj(
+                    &obj,
+                    &mut has_user_input,
+                    &mut cwd,
+                    &mut updated_at,
+                    &mut tail_acc,
+                );
             }
-            if kind == "USER_INPUT" {
-                has_user_input = true;
-                if title.is_empty() {
-                    if let Some(content) = obj.get("content").and_then(Value::as_str) {
-                        title = extract_user_request_text(content);
-                    }
-                }
+            if !tail_acc.last_reply.is_empty() {
+                acc.last_reply = tail_acc.last_reply;
             }
-            if cwd.is_empty() {
-                if let Some(content) = obj.get("content").and_then(Value::as_str) {
-                    if content.contains("无活动项目工作区") {
-                        no_workspace = true;
-                    }
-                    if let Some(ws) = extract_antigravity_workspace(content) {
-                        cwd = ws;
-                    }
-                }
+            if !tail_acc.last_prompt.is_empty() {
+                acc.last_prompt = tail_acc.last_prompt;
             }
-            if has_user_input && !title.is_empty() && (!cwd.is_empty() || no_workspace) {
-                break;
-            }
+            acc.turn_count = acc.turn_count.saturating_add(tail_acc.turn_count);
         }
 
         // Skip internal subagent transcripts that have no USER_INPUT entry.
@@ -718,15 +1045,18 @@ fn scan_antigravity_history(home_dir: &Path) -> Vec<ConversationItem> {
             continue;
         }
 
+        let (title, summary, first_prompt, last_prompt, last_reply, turn_count) =
+            acc.finalize("Antigravity 对话");
         items.push(ConversationItem {
             id,
             cli_id: "antigravity".to_string(),
             cwd,
-            title: if title.is_empty() {
-                "Antigravity 对话".to_string()
-            } else {
-                title
-            },
+            title,
+            summary,
+            first_prompt,
+            last_prompt,
+            last_reply,
+            turn_count,
             updated_at,
         });
     }
@@ -812,18 +1142,6 @@ pub fn scan_all_history(home_dir: &Path) -> HistoryResponse {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn clean_snippet_strips_tags_and_truncates() {
-        assert_eq!(
-            clean_snippet("<system>ignore me</system>  Hello<br>World "),
-            "Hello World"
-        );
-        let long = "a".repeat(80);
-        let cleaned = clean_snippet(&long);
-        assert_eq!(cleaned.chars().count(), 65);
-        assert!(cleaned.ends_with('…'));
-    }
 
     #[test]
     fn reads_git_branch_from_dir_and_worktree_file() {
@@ -978,6 +1296,56 @@ mod tests {
             normalize_cwd_display(&proj.to_string_lossy()).to_ascii_lowercase()
         );
         assert_eq!(res.discovered_projects.len(), 1);
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn builds_clean_summary_skipping_trivial_opener_and_markdown_noise() {
+        let base = std::env::temp_dir().join(format!("tm-sum-hist-{}", uuid::Uuid::new_v4()));
+        let proj = base.join("summary-app");
+        fs::create_dir_all(&proj).unwrap();
+
+        let claude_dir = base.join(".claude").join("projects").join("p1");
+        fs::create_dir_all(&claude_dir).unwrap();
+        fs::write(
+            claude_dir.join("c-sum.jsonl"),
+            format!(
+                "{}\n{}\n{}\n",
+                serde_json::json!({
+                    "sessionId": "cl-sum",
+                    "cwd": proj,
+                    "type": "user",
+                    "timestamp": "2026-11-30T10:00:00Z",
+                    "message": { "content": "/grill-me 继续" }
+                }),
+                serde_json::json!({
+                    "sessionId": "cl-sum",
+                    "cwd": proj,
+                    "type": "user",
+                    "timestamp": "2026-11-30T10:01:00Z",
+                    "message": { "content": "/plan 给侧栏项目对话列表增加内容概括与悬停预览" }
+                }),
+                serde_json::json!({
+                    "sessionId": "cl-sum",
+                    "cwd": proj,
+                    "type": "assistant",
+                    "timestamp": "2026-11-30T10:02:00Z",
+                    "message": { "content": [{ "type": "text", "text": "好的，### 已完成\n\n- 实现双端扫描与 **悬停玻璃预览卡**，详见 [history.rs](file:///a.rs)\n```rust\nfn x() {}\n```" }] }
+                }),
+            ),
+        )
+        .unwrap();
+
+        let res = scan_all_history(&base);
+        assert_eq!(res.conversations.len(), 1);
+        let item = &res.conversations[0];
+        assert_eq!(item.title, "给侧栏项目对话列表增加内容概括与悬停预览");
+        assert!(item.summary.contains("已完成"));
+        assert!(item.summary.contains("悬停玻璃预览卡"));
+        assert!(!item.summary.contains("好的，"));
+        assert!(!item.summary.contains("###"));
+        assert_eq!(item.turn_count, 2);
 
         let _ = fs::remove_dir_all(&base);
     }

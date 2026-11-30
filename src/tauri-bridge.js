@@ -68,6 +68,7 @@
     history: () => invoke('motion_history'),
     contextUsage: (req) => invoke('motion_context_usage', { req }),
     exportHandoff: (req) => invoke('motion_export_handoff', { req }),
+    latestAnswer: (req) => invoke('motion_latest_answer', { req }),
     collab: Object.freeze({
       list: () => invoke('motion_collab_list'),
       create: (req) => invoke('motion_collab_create', { req }),
@@ -157,7 +158,7 @@
     const titlebar = document.querySelector('.titlebar');
     titlebar?.addEventListener('mousedown', (event) => {
       if (event.button !== 0) return;
-      if (event.target.closest('button, input, select, textarea, a, .views, .window-controls')) return;
+      if (event.target.closest('button, input, select, textarea, a, .views, .window-controls, .session-list, .session-tab, .topbar-actions, .usage-capsule')) return;
       if (event.detail === 2) {
         currentWindow.toggleMaximize().then(syncMaximized).catch(() => {});
       } else {

@@ -1,5 +1,155 @@
 const TERMINAL_THEMES = [
   {
+    id: 'nebula-dark',
+    name: 'Nebula Dark',
+    mode: 'dark',
+    swatch: '#131722',
+    accent: '#7cb7ff',
+    accentSolid: '#4b8be8',
+    ui: {
+      canvas: '#0f131c',
+      surface1: '#141925',
+      surface2: '#1b2232',
+      surface3: '#242d40',
+      surface4: '#2d374e',
+      surfaceHover: 'rgba(196, 214, 245, 0.065)',
+      surfaceActive: 'rgba(196, 214, 245, 0.12)',
+      hairline: 'rgba(180, 198, 232, 0.12)',
+      hairlineStrong: 'rgba(180, 198, 232, 0.22)',
+      hairlineSoft: 'rgba(180, 198, 232, 0.06)',
+      ink: '#edf2fb',
+      inkSecondary: '#c7d3e8',
+      inkSubtle: '#8c9bb8',
+      inkTertiary: '#63718d',
+      accent: '#7cb7ff',
+      accentSolid: '#4b8be8',
+      accentRgb: '124, 183, 255',
+      danger: '#f2788a',
+      dangerSoft: 'rgba(242, 120, 138, 0.16)',
+      warning: '#eab970',
+      warningSoft: 'rgba(234, 185, 112, 0.16)',
+      success: '#5cd19c',
+      successSoft: 'rgba(92, 209, 156, 0.16)',
+      info: '#7cb7ff',
+      infoSoft: 'rgba(124, 183, 255, 0.16)',
+      termBg: '#111622',
+      titleBarBg: '#0f131c',
+      titleBarSymbol: '#d3ddf0',
+    },
+    glass: {
+      bg: 'rgba(20, 25, 37, 0.68)',
+      bgElevated: 'rgba(27, 34, 50, 0.78)',
+      chromeBg: 'rgba(15, 19, 28, 0.66)',
+      sidebarBg: 'rgba(18, 23, 35, 0.64)',
+      micaChromeBg: 'rgba(15, 19, 28, 0.42)',
+      micaSidebarBg: 'rgba(18, 23, 35, 0.46)',
+      border: 'rgba(196, 214, 245, 0.12)',
+      borderStrong: 'rgba(196, 214, 245, 0.2)',
+      specular: 'rgba(220, 234, 255, 0.2)',
+      specularSoft: 'rgba(196, 214, 245, 0.09)',
+      sheen: 'rgba(196, 220, 255, 0.12)',
+      shadow: '0 10px 30px -8px rgba(5, 8, 18, 0.54), 0 2px 6px rgba(5, 8, 18, 0.28), inset 0 1px 0 rgba(220, 234, 255, 0.18)',
+    },
+    terminal: {
+      background: '#111622',
+      foreground: '#e5ecf8',
+      cursor: '#7cb7ff',
+      cursorAccent: '#111622',
+      selectionBackground: 'rgba(124, 183, 255, 0.26)',
+      black: '#1a2030',
+      red: '#f07688',
+      green: '#6ed49c',
+      yellow: '#ecc077',
+      blue: '#7cb7ff',
+      magenta: '#c29eff',
+      cyan: '#6cd9e0',
+      white: '#ccd6ea',
+      brightBlack: '#6e7c99',
+      brightRed: '#ff96a5',
+      brightGreen: '#94e6b8',
+      brightYellow: '#f7d598',
+      brightBlue: '#a3ccff',
+      brightMagenta: '#d6beff',
+      brightCyan: '#9ae9ef',
+      brightWhite: '#f5f8ff',
+    },
+  },
+  {
+    id: 'nebula-light',
+    name: 'Nebula Light',
+    mode: 'light',
+    swatch: '#f6f8fc',
+    accent: '#2c74d8',
+    accentSolid: '#2363be',
+    ui: {
+      canvas: '#f4f7fc',
+      surface1: '#eef2f9',
+      surface2: '#ffffff',
+      surface3: '#e5ecf6',
+      surface4: '#d9e3f1',
+      surfaceHover: 'rgba(30, 52, 92, 0.055)',
+      surfaceActive: 'rgba(44, 116, 216, 0.11)',
+      hairline: '#dfe6f2',
+      hairlineStrong: '#c5d1e4',
+      hairlineSoft: 'rgba(30, 52, 92, 0.05)',
+      ink: '#1a2233',
+      inkSecondary: '#41506b',
+      inkSubtle: '#687896',
+      inkTertiary: '#8d9cb6',
+      accent: '#2c74d8',
+      accentSolid: '#2363be',
+      accentRgb: '44, 116, 216',
+      danger: '#d13655',
+      dangerSoft: 'rgba(209, 54, 85, 0.11)',
+      warning: '#b57414',
+      warningSoft: 'rgba(181, 116, 20, 0.14)',
+      success: '#19875c',
+      successSoft: 'rgba(25, 135, 92, 0.12)',
+      info: '#2c74d8',
+      infoSoft: 'rgba(44, 116, 216, 0.12)',
+      termBg: '#ffffff',
+      titleBarBg: '#eef2f9',
+      titleBarSymbol: '#1a2233',
+    },
+    glass: {
+      bg: 'rgba(252, 253, 255, 0.78)',
+      bgElevated: 'rgba(255, 255, 255, 0.88)',
+      chromeBg: 'rgba(241, 245, 252, 0.78)',
+      sidebarBg: 'rgba(238, 243, 250, 0.76)',
+      micaChromeBg: 'rgba(244, 247, 252, 0.56)',
+      micaSidebarBg: 'rgba(240, 244, 251, 0.6)',
+      border: 'rgba(30, 52, 92, 0.095)',
+      borderStrong: 'rgba(30, 52, 92, 0.15)',
+      specular: 'rgba(255, 255, 255, 0.94)',
+      specularSoft: 'rgba(255, 255, 255, 0.7)',
+      sheen: 'rgba(255, 255, 255, 0.48)',
+      shadow: '0 8px 24px -6px rgba(24, 42, 76, 0.09), 0 1px 3px rgba(24, 42, 76, 0.05), inset 0 1px 0 rgba(255, 255, 255, 0.94)',
+    },
+    terminal: {
+      background: '#ffffff',
+      foreground: '#1a2233',
+      cursor: '#2c74d8',
+      cursorAccent: '#ffffff',
+      selectionBackground: 'rgba(44, 116, 216, 0.18)',
+      black: '#1e283b',
+      red: '#c92e4e',
+      green: '#187c54',
+      yellow: '#9e670e',
+      blue: '#2566c4',
+      magenta: '#7a45b3',
+      cyan: '#13798c',
+      white: '#596882',
+      brightBlack: '#70809c',
+      brightRed: '#dd3d5e',
+      brightGreen: '#1e9465',
+      brightYellow: '#b87a16',
+      brightBlue: '#3578db',
+      brightMagenta: '#8f59cc',
+      brightCyan: '#1a8fa6',
+      brightWhite: '#0f1726',
+    },
+  },
+  {
     id: 'graphite',
     name: 'Graphite',
     mode: 'dark',
@@ -388,16 +538,63 @@ const LINE_HEIGHTS = [
 ];
 
 const MATERIAL_MODES = [
-  { id: 'glass', label: '液态玻璃' },
+  { id: 'acrylic', label: '亚克力通透' },
+  { id: 'mica', label: 'Mica 轻玻璃' },
   { id: 'solid', label: '经典纯色' },
 ];
+
+const TAB_LAYOUT_MODES = [
+  { id: 'top', label: '顶部标签' },
+  { id: 'sidebar', label: '侧边标签' },
+];
+
+const CURSOR_STYLES = [
+  { id: 'block', label: '方块' },
+  { id: 'bar', label: '竖线' },
+  { id: 'underline', label: '下划线' },
+];
+
+const SMOOTH_CURSOR_MODES = [
+  { id: 'off', label: '关闭' },
+  { id: 'smooth', label: '平滑 (90ms)' },
+];
+
+function hexToRgba(hex, alpha) {
+  const clean = String(hex || '').trim().replace('#', '');
+  const a = Math.max(0, Math.min(1, Number(alpha)));
+  if (clean.length !== 6) {
+    return `rgba(17, 22, 34, ${a.toFixed(3)})`;
+  }
+  const r = parseInt(clean.slice(0, 2), 16);
+  const g = parseInt(clean.slice(2, 4), 16);
+  const b = parseInt(clean.slice(4, 6), 16);
+  return `rgba(${r}, ${g}, ${b}, ${a.toFixed(3)})`;
+}
+
+function buildTerminalTheme(resolvedTheme, { material = 'acrylic', opacity = 0.78 } = {}) {
+  const base = resolvedTheme?.terminal || resolvedTheme?.theme || {};
+  const isLight = resolvedTheme?.mode === 'light';
+  if (material === 'solid') {
+    return { ...base };
+  }
+  // Acrylic lets blurred desktop bleed through; Mica uses a slightly firmer veil for clarity.
+  const clamped = Math.max(0.45, Math.min(1, Number(opacity) || 0.78));
+  let alpha = material === 'mica' ? Math.max(clamped, 0.72) : clamped;
+  if (isLight) {
+    alpha = Math.max(alpha, material === 'mica' ? 0.84 : 0.72);
+  }
+  return {
+    ...base,
+    background: hexToRgba(base.background || (isLight ? '#ffffff' : '#111622'), alpha),
+  };
+}
 
 function resolveTerminalTheme(themeId) {
   if (themeId === 'system') {
     const prefersLight = typeof window !== 'undefined'
       && typeof window.matchMedia === 'function'
       && window.matchMedia('(prefers-color-scheme: light)').matches;
-    const targetId = prefersLight ? 'cursor-paper' : 'graphite';
+    const targetId = prefersLight ? 'nebula-light' : 'nebula-dark';
     return TERMINAL_THEMES.find((t) => t.id === targetId) || TERMINAL_THEMES[0];
   }
   return TERMINAL_THEMES.find((t) => t.id === themeId) || TERMINAL_THEMES[0];
@@ -407,5 +604,10 @@ if (typeof window !== 'undefined') {
   window.TERMINAL_THEMES = TERMINAL_THEMES;
   window.LINE_HEIGHTS = LINE_HEIGHTS;
   window.MATERIAL_MODES = MATERIAL_MODES;
+  window.TAB_LAYOUT_MODES = TAB_LAYOUT_MODES;
+  window.CURSOR_STYLES = CURSOR_STYLES;
+  window.SMOOTH_CURSOR_MODES = SMOOTH_CURSOR_MODES;
+  window.hexToRgba = hexToRgba;
+  window.buildTerminalTheme = buildTerminalTheme;
   window.resolveTerminalTheme = resolveTerminalTheme;
 }

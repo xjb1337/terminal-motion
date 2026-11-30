@@ -61,11 +61,15 @@ function fitFontPreview() {
 
 function updateFontPreview() {
   if (!fontPreview) return;
-  const termTheme = activeTheme.terminal || activeTheme.theme;
+  const termTheme = typeof buildTerminalTheme === 'function'
+    ? buildTerminalTheme(activeTheme, { material: selectedMaterial, opacity: (typeof bgOpacity === 'number' ? bgOpacity : 78) / 100 })
+    : (activeTheme.terminal || activeTheme.theme);
   Object.assign(fontPreview.options, {
     fontFamily: terminalFontFamily(),
     fontSize,
     lineHeight: activeLineHeight.value,
+    cursorStyle: typeof cursorStyle === 'string' ? cursorStyle : 'block',
+    cursorBlink: typeof cursorBlink === 'boolean' ? (cursorBlink && !motionPreference.matches) : false,
     theme: termTheme,
   });
   fitFontPreview();
@@ -108,7 +112,13 @@ function showFontPreview() {
       });
       customInput.addEventListener('change', commitCustomFont);
     }
-    fontPreview = new Terminal({ disableStdin: true, scrollback: 0, cursorBlink: false, rows: 3 });
+    fontPreview = new Terminal({
+      allowTransparency: true,
+      disableStdin: true,
+      scrollback: 0,
+      cursorBlink: false,
+      rows: 3,
+    });
     previewFit = new FitAddon.FitAddon();
     fontPreview.loadAddon(previewFit);
     fontPreview.open($('font-preview'));
@@ -127,54 +137,282 @@ function showFontPreview() {
   updateFontPreview();
 }
 
-function showReader(session, selection) {
-  if (!selection || session !== active || $('reader-dialog').open) return;
-  const dialog = $('reader-dialog');
-  const reader = $('reader-text');
-  const copyBtn = $('reader-copy');
-  const smallerBtn = $('reader-smaller');
-  const largerBtn = $('reader-larger');
+const AnswerReaderController = (() => {
+  let readerOpen = false;
+  let readerSession = null;
+  let readerRawText = '';
+  let readerRawMode = false;
+  let readerSourceKind = 'selection';
   let copyTimer = null;
+  let bound = false;
 
   const savedSize = Number(localStorage.getItem('motion-reader-font-size'));
   let readerSize = Number.isInteger(savedSize) && savedSize >= 13 && savedSize <= 30 ? savedSize : 16;
 
-  const applyReaderSize = (size) => {
+  function applyReaderSize(size) {
     readerSize = Math.min(30, Math.max(13, size));
-    reader.style.fontSize = readerSize + 'px';
     localStorage.setItem('motion-reader-font-size', String(readerSize));
-    smallerBtn.disabled = readerSize === 13;
-    largerBtn.disabled = readerSize === 30;
-  };
+    const rendered = $('reader-rendered');
+    const raw = $('reader-raw');
+    if (rendered) rendered.style.fontSize = readerSize + 'px';
+    if (raw) raw.style.fontSize = Math.max(12, readerSize - 1) + 'px';
+    const smaller = $('reader-smaller');
+    const larger = $('reader-larger');
+    if (smaller) smaller.disabled = readerSize <= 13;
+    if (larger) larger.disabled = readerSize >= 30;
+  }
 
-  reader.textContent = selection;
-  applyReaderSize(readerSize);
-  copyBtn.textContent = '复制原文';
-  copyBtn.onclick = async () => {
-    clearTimeout(copyTimer);
-    try {
-      await navigator.clipboard.writeText(selection);
-      copyBtn.textContent = '已复制';
-    } catch {
-      copyBtn.textContent = '复制失败';
+  function syncMode() {
+    const rendered = $('reader-rendered');
+    const raw = $('reader-raw');
+    const toggle = $('reader-mode-toggle');
+    if (rendered) rendered.hidden = readerRawMode;
+    if (raw) raw.hidden = !readerRawMode;
+    if (toggle) {
+      toggle.setAttribute('aria-pressed', String(readerRawMode));
+      toggle.textContent = readerRawMode ? '渲染' : '原文';
     }
-    copyTimer = setTimeout(() => {
-      if (dialog.open) copyBtn.textContent = '复制原文';
-    }, 1500);
-  };
-  smallerBtn.onclick = () => applyReaderSize(readerSize - 1);
-  largerBtn.onclick = () => applyReaderSize(readerSize + 1);
-  dialog.addEventListener('close', () => {
+  }
+
+  function renderContent(text, { title, sourceLabel, sourceKind = 'selection' } = {}) {
+    readerRawText = String(text || '');
+    readerSourceKind = sourceKind;
+    const titleEl = $('reader-title');
+    const badgeEl = $('reader-source-badge');
+    const rendered = $('reader-rendered');
+    const raw = $('reader-raw');
+    if (titleEl) titleEl.textContent = title || '沉浸阅读';
+    if (badgeEl) {
+      if (sourceLabel) {
+        badgeEl.textContent = sourceLabel;
+        badgeEl.hidden = false;
+      } else {
+        badgeEl.hidden = true;
+      }
+    }
+    if (raw) raw.textContent = readerRawText;
+    if (rendered) {
+      if (window.AnswerReaderEngine?.renderMarkdownToElement) {
+        window.AnswerReaderEngine.renderMarkdownToElement(readerRawText, rendered, {
+          onOpenLink: (url) => {
+            window.motion?.openTarget?.({ target: url, cwd: readerSession?.cwd || '' });
+          },
+        });
+      } else {
+        rendered.textContent = readerRawText;
+      }
+    }
+    applyReaderSize(readerSize);
+    syncMode();
+  }
+
+  function bindOnce() {
+    if (bound) return;
+    bound = true;
+    $('reader-back')?.addEventListener('click', () => close());
+    $('reader-mode-toggle')?.addEventListener('click', () => {
+      readerRawMode = !readerRawMode;
+      syncMode();
+    });
+    $('reader-smaller')?.addEventListener('click', () => applyReaderSize(readerSize - 1));
+    $('reader-larger')?.addEventListener('click', () => applyReaderSize(readerSize + 1));
+    $('reader-copy')?.addEventListener('click', async () => {
+      const btn = $('reader-copy');
+      clearTimeout(copyTimer);
+      try {
+        await navigator.clipboard.writeText(readerRawText);
+        if (btn) btn.textContent = '已复制';
+      } catch {
+        if (btn) btn.textContent = '复制失败';
+      }
+      copyTimer = setTimeout(() => {
+        if (btn) btn.textContent = '复制原文';
+      }, 1500);
+    });
+    $('reader-refresh')?.addEventListener('click', () => {
+      if (readerSession && !readerSession.disposed) {
+        openLatest(readerSession);
+      }
+    });
+    document.addEventListener('keydown', (event) => {
+      if (!readerOpen) return;
+      if (event.key === 'Escape' && !document.querySelector('dialog[open]')) {
+        event.preventDefault();
+        close();
+      }
+    });
+  }
+
+  function open(session, text, meta = {}) {
+    const host = $('answer-reader');
+    if (!host || !text) return;
+    bindOnce();
+    if (currentViewName !== 'terminal') setView('terminal');
+    terminalSearch?.close?.();
+    readerSession = session || null;
+    readerOpen = true;
+    readerRawMode = false;
+
+    const attentionEl = $('reader-attention-banner');
+    const updatedEl = $('reader-new-output-banner');
+    if (attentionEl) attentionEl.hidden = !session || session.agentState !== 'attention';
+    if (updatedEl) updatedEl.hidden = true;
+
+    renderContent(text, meta);
+    host.hidden = false;
+    $('terminals').hidden = true;
+    $('terminal-empty').hidden = true;
+    const readBtn = $('read-answer-btn');
+    if (readBtn) readBtn.setAttribute('aria-pressed', 'true');
+    const scroll = host.querySelector('.reader-scroll');
+    if (scroll) scroll.scrollTop = 0;
+    $('reader-rendered')?.focus();
+  }
+
+  function close({ restoreFocus = true } = {}) {
+    if (!readerOpen) return;
+    readerOpen = false;
     clearTimeout(copyTimer);
-    reader.textContent = '';
-    copyBtn.onclick = null;
-    smallerBtn.onclick = null;
-    largerBtn.onclick = null;
-    active?.terminal.focus();
-  }, { once: true });
-  dialog.showModal();
-  reader.scrollTop = 0;
-  reader.focus();
+    const host = $('answer-reader');
+    if (host) host.hidden = true;
+    $('terminals').hidden = false;
+    $('terminal-empty').hidden = Boolean(active);
+    const readBtn = $('read-answer-btn');
+    if (readBtn) readBtn.setAttribute('aria-pressed', 'false');
+    const attentionEl = $('reader-attention-banner');
+    const updatedEl = $('reader-new-output-banner');
+    if (attentionEl) attentionEl.hidden = true;
+    if (updatedEl) updatedEl.hidden = true;
+    readerSession = null;
+    if (restoreFocus && currentViewName === 'terminal' && active && !active.disposed) {
+      requestAnimationFrame(() => {
+        active?.fit?.fit();
+        active?.terminal?.focus();
+      });
+    }
+  }
+
+  async function openLatest(session) {
+    if (!session || session.disposed) return;
+    const cli = getCliById(session.target);
+    const supportsTranscript = ['codex', 'claude', 'pi', 'antigravity'].includes(session.target);
+
+    if (supportsTranscript && typeof window.motion?.latestAnswer === 'function') {
+      try {
+        const res = await window.motion.latestAnswer({
+          sessionId: session.id,
+          cliId: session.target,
+          cwd: session.cwd || '',
+          resumeId: session.resumeId || session.resolvedSessionRef || null,
+          startedAtMs: session.startedAtMs || Date.now(),
+          mode: session.mode || null,
+        });
+        if (res?.content && !session.disposed) {
+          open(session, res.content, {
+            title: `${res.cliName || cli?.name || session.title} · 最近完整回答`,
+            sourceLabel: '原文日志',
+            sourceKind: 'latest',
+          });
+          return;
+        }
+      } catch {
+        // Fall through to terminal buffer extraction
+      }
+    }
+
+    const fallbackText = window.AnswerReaderEngine?.extractRecentTerminalOutput?.(session.terminal) || '';
+    if (!fallbackText) {
+      showMotionToast('当前终端暂无可阅读的输出', { tone: 'info' });
+      return;
+    }
+    open(session, fallbackText, {
+      title: `${session.title} · 最近输出`,
+      sourceLabel: '终端缓冲区',
+      sourceKind: 'latest',
+    });
+  }
+
+  async function openHistoryLatest(conv) {
+    if (!conv || !conv.id) return;
+    const cli = getCliById(conv.cliId);
+    const cliName = cli?.name || conv.cliId || '历史对话';
+    if (typeof window.motion?.latestAnswer === 'function') {
+      try {
+        const res = await window.motion.latestAnswer({
+          sessionId: 0,
+          cliId: conv.cliId,
+          cwd: conv.cwd || '',
+          resumeId: conv.id,
+          startedAtMs: conv.updatedAt || Date.now(),
+          mode: 'resume',
+        });
+        if (res?.content) {
+          open(null, res.content, {
+            title: `${res.cliName || cliName} · ${conv.title || '最近完整回答'}`,
+            sourceLabel: '原文日志',
+            sourceKind: 'history',
+          });
+          return;
+        }
+      } catch {
+        // Fall through to local extracted digest
+      }
+    }
+    const fallback = [
+      conv.firstPrompt ? `### 起始需求\n\n${conv.firstPrompt}` : '',
+      conv.lastReply ? `### 最新进展\n\n${conv.lastReply}` : (conv.lastPrompt ? `### 最新追问\n\n${conv.lastPrompt}` : ''),
+    ].filter(Boolean).join('\n\n') || conv.summary || conv.title || '';
+    if (!fallback) {
+      showMotionToast('该对话暂无可阅读内容', { tone: 'info' });
+      return;
+    }
+    open(null, fallback, {
+      title: `${cliName} · ${conv.title || '对话摘要'}`,
+      sourceLabel: '本地摘要',
+      sourceKind: 'history',
+    });
+  }
+
+  return {
+    isOpen: () => readerOpen,
+    openSelection: (session, selection) => {
+      if (!selection || !session) return;
+      open(session, selection, {
+        title: `${session.title} · 选中内容`,
+        sourceLabel: '选区',
+        sourceKind: 'selection',
+      });
+    },
+    openLatest,
+    openHistoryLatest,
+    close,
+    notifySessionState(session, state) {
+      if (!readerOpen || session !== readerSession) return;
+      const attentionEl = $('reader-attention-banner');
+      if (attentionEl) {
+        attentionEl.hidden = state !== 'attention';
+      }
+    },
+    notifyNewOutput(session) {
+      if (!readerOpen || session !== readerSession) return;
+      if (readerSourceKind !== 'latest') return;
+      const updatedEl = $('reader-new-output-banner');
+      if (updatedEl) updatedEl.hidden = false;
+    },
+  };
+})();
+
+window.AnswerReaderController = AnswerReaderController;
+
+function showReader(session, selection) {
+  if (!selection || session !== active) return;
+  AnswerReaderController.openSelection(session, selection);
+}
+
+function openLatestReader(session) {
+  const target = session || active;
+  if (!target) return;
+  AnswerReaderController.openLatest(target);
 }
 
 function pasteText(session, raw) {
@@ -326,6 +564,8 @@ function ensureContextMenuBound() {
       session.terminal.focus();
     } else if (action === 'read' && selection) {
       showReader(session, selection);
+    } else if (action === 'read-latest') {
+      openLatestReader(session);
     } else if (action === 'search') {
       terminalSearch.open();
     } else if (action === 'clear') {
@@ -421,10 +661,25 @@ const bindTerminalLinks = (() => {
   const PATH_TRAILING_PUNCT = /[.,;:!?'"`]+$/;
   const VALID_HTTP_HOST = /^https?:\/\/(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*|\[[0-9a-fA-F:]+\])(?::\d{1,5})?(?:[/?#].*)?$/i;
 
+  const HIDE_DELAY_MS = 80;
+
   let tooltipEl = null;
   let activeHover = null;
+  let hideTimer = null;
   let ctrlKeyHeld = false;
   let modifierListenersBound = false;
+
+  function cancelHideTimer() {
+    if (hideTimer !== null) {
+      clearTimeout(hideTimer);
+      hideTimer = null;
+    }
+  }
+
+  function linkHoverKey(kind, link) {
+    const start = link?.range?.start;
+    return `${kind}:${link?.text || ''}:${start?.y ?? ''}:${start?.x ?? ''}`;
+  }
 
   function getTooltipEl() {
     if (tooltipEl && tooltipEl.isConnected) return tooltipEl;
@@ -475,21 +730,52 @@ const bindTerminalLinks = (() => {
   }
 
   function showTooltip(session, link, event, kind) {
+    cancelHideTimer();
     const el = getTooltipEl();
-    el.textContent = kind === 'url' ? 'Ctrl+点击 打开链接' : 'Ctrl+点击 跳转文件';
+    const label = kind === 'url' ? 'Ctrl+点击 打开链接' : 'Ctrl+点击 跳转文件';
+    const key = linkHoverKey(kind, link);
+    const wasVisible = !el.hidden;
+    const pointerX = typeof event?.clientX === 'number' ? event.clientX : null;
+    const pointerY = typeof event?.clientY === 'number' ? event.clientY : null;
+    const sameLink = Boolean(wasVisible && activeHover && activeHover.session === session && activeHover.key === key);
+    const pointerMoved = pointerX !== null && pointerY !== null && (
+      !activeHover || activeHover.pointerX !== pointerX || activeHover.pointerY !== pointerY
+    );
+
+    if (el.textContent !== label) el.textContent = label;
     el.dataset.armed = String(ctrlKeyHeld);
-    el.hidden = false;
-    positionTooltip(el, event);
-    activeHover = { session, link };
+    if (!wasVisible) {
+      el.hidden = false;
+    }
+    if (!sameLink || pointerMoved) {
+      positionTooltip(el, event);
+    }
+    activeHover = { session, link, key, pointerX, pointerY };
+  }
+
+  function scheduleHideTooltip(session, link) {
+    if (!activeHover || activeHover.session !== session || (link && activeHover.link !== link)) {
+      return;
+    }
+    cancelHideTimer();
+    hideTimer = setTimeout(() => {
+      hideTimer = null;
+      if (activeHover && activeHover.session === session && (!link || activeHover.link === link)) {
+        activeHover = null;
+        if (tooltipEl) tooltipEl.hidden = true;
+      }
+    }, HIDE_DELAY_MS);
   }
 
   function hideTooltip(session) {
     if (session && activeHover && activeHover.session !== session) return;
+    cancelHideTimer();
     if (tooltipEl) tooltipEl.hidden = true;
   }
 
   function clearActiveHover(session) {
     if (session && activeHover && activeHover.session !== session) return;
+    cancelHideTimer();
     activeHover = null;
     if (tooltipEl) tooltipEl.hidden = true;
   }
@@ -981,14 +1267,12 @@ const bindTerminalLinks = (() => {
               },
               leave() {
                 if (activeHover?.link === linkObj) {
-                  clearActiveHover(session);
-                } else {
-                  hideTooltip(session);
+                  scheduleHideTooltip(session, linkObj);
                 }
               },
               dispose() {
                 if (activeHover?.link === linkObj) {
-                  clearActiveHover(session);
+                  scheduleHideTooltip(session, linkObj);
                 }
               },
             };
@@ -1042,8 +1326,12 @@ function bindTerminalTools(session) {
   bindTerminalLinks(session);
   terminal.onSelectionChange(() => {
     if (active === session) {
-      const readBtn = $('read-selection');
-      if (readBtn) readBtn.hidden = !terminal.hasSelection();
+      const hasSel = terminal.hasSelection();
+      const readBtn = $('read-answer-btn');
+      if (readBtn) {
+        readBtn.dataset.hasSelection = String(hasSel);
+        readBtn.title = hasSel ? '阅读选中内容' : '阅读最近输出或选中文本';
+      }
     }
   });
   pane.addEventListener('paste', (event) => {
