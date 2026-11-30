@@ -29,11 +29,19 @@ pub fn valid_window_coord(v: i32) -> bool {
     (-10_000..=10_000).contains(&v)
 }
 
-pub fn window_state_path() -> PathBuf {
+pub fn app_data_dir() -> PathBuf {
     let base = std::env::var("APPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(|_| std::env::temp_dir());
-    base.join("Terminal Motion").join("window-state.json")
+    base.join("Terminal Motion")
+}
+
+pub fn window_state_path() -> PathBuf {
+    app_data_dir().join("window-state.json")
+}
+
+pub fn settings_file_path() -> PathBuf {
+    app_data_dir().join("settings.json")
 }
 
 pub fn read_window_state() -> WindowState {

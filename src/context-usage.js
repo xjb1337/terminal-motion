@@ -781,7 +781,16 @@ function createContextUsageController({
       color: 'var(--accent)',
     };
     if (popGlyphEl) {
-      popGlyphEl.textContent = cliMeta.mark || '›_';
+      if (window.MotionIcons) {
+        popGlyphEl.replaceChildren(window.MotionIcons.createBrandBadge(session.target, {
+          cli: cliMeta,
+          shellId: session.shellId || '',
+          size: 14,
+          variant: 'plain',
+        }));
+      } else {
+        popGlyphEl.textContent = cliMeta.mark || '›_';
+      }
       if (cliMeta.color) popGlyphEl.style.setProperty('--item-color', cliMeta.color);
     }
     if (popCliEl) popCliEl.textContent = cliMeta.name || session.target;

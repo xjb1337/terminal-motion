@@ -865,10 +865,20 @@
       const topRow = document.createElement('div');
       topRow.className = 'collab-member-top';
 
-      const mark = document.createElement('span');
-      mark.className = 'collab-member-mark mono';
-      mark.textContent = cli.mark;
-      mark.style.color = cli.color;
+      const mark = window.MotionIcons
+        ? window.MotionIcons.createBrandBadge(member.cliId, {
+          cli,
+          size: 13,
+          variant: 'pill',
+          className: 'collab-member-mark',
+        })
+        : (() => {
+          const el = document.createElement('span');
+          el.className = 'collab-member-mark mono';
+          el.textContent = cli.mark;
+          el.style.color = cli.color;
+          return el;
+        })();
 
       const nameEl = document.createElement('strong');
       nameEl.className = 'collab-member-name';
@@ -1345,8 +1355,16 @@
     const cli = cliMeta(member.cliId);
     const eff = memberEffectiveStatus(task, member);
     if (markEl) {
-      markEl.textContent = cli.mark;
-      markEl.style.color = cli.color;
+      if (window.MotionIcons) {
+        markEl.replaceChildren(window.MotionIcons.createBrandBadge(member.cliId, {
+          cli,
+          size: 13,
+          variant: 'pill',
+        }));
+      } else {
+        markEl.textContent = cli.mark;
+        markEl.style.color = cli.color;
+      }
     }
     if (nameEl) nameEl.textContent = `${member.name} · ${cli.name}`;
     if (stateEl) {

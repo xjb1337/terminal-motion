@@ -239,7 +239,10 @@ function hexToRgbTuple(hex) {
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
-function createSvgIcon(paths, size = 13, { filled = false, className = '' } = {}) {
+function createSvgIcon(iconOrPaths, size = 13, { filled = false, className = '' } = {}) {
+  if (typeof iconOrPaths === 'string' && window.MotionIcons) {
+    return window.MotionIcons.createIcon(iconOrPaths, size, { filled, className });
+  }
   const svg = document.createElementNS(SVG_NS, 'svg');
   svg.setAttribute('viewBox', '0 0 16 16');
   svg.setAttribute('width', String(size));
@@ -251,7 +254,7 @@ function createSvgIcon(paths, size = 13, { filled = false, className = '' } = {}
   svg.setAttribute('stroke-linejoin', 'round');
   svg.setAttribute('aria-hidden', 'true');
   if (className) svg.setAttribute('class', className);
-  for (const d of paths) {
+  for (const d of iconOrPaths) {
     const p = document.createElementNS(SVG_NS, 'path');
     p.setAttribute('d', d);
     svg.append(p);
@@ -260,14 +263,25 @@ function createSvgIcon(paths, size = 13, { filled = false, className = '' } = {}
 }
 
 const ICONS = {
-  chevron: ['M4.5 6.2 8 9.8l3.5-3.6'],
-  folder: ['M2.2 4.3a1.3 1.3 0 0 1 1.3-1.3h2.6l1.3 1.4h5.1a1.3 1.3 0 0 1 1.3 1.3v6a1.3 1.3 0 0 1-1.3 1.3h-9a1.3 1.3 0 0 1-1.3-1.3z'],
-  branch: ['M5 4.6v6.8', 'M5 10.2c3.2 0 5.8-1.1 5.8-4.2', 'M5 4.6a1.4 1.4 0 1 0 0-2.8 1.4 1.4 0 0 0 0 2.8z', 'M10.8 6a1.4 1.4 0 1 0 0-2.8 1.4 1.4 0 0 0 0 2.8z', 'M5 14.2a1.4 1.4 0 1 0 0-2.8 1.4 1.4 0 0 0 0 2.8z'],
-  plus: ['M8 3.2v9.6', 'M3.2 8h9.6'],
-  star: ['M8 2.4l1.65 3.34 3.68.54-2.66 2.6.63 3.66L8 10.8l-3.3 1.74.63-3.66-2.66-2.6 3.68-.54z'],
-  close: ['M4.5 4.5l7 7', 'M11.5 4.5l-7 7'],
-  sliders: ['M3 4.5h10', 'M3 8h10', 'M3 11.5h10', 'M6 3v3', 'M10.5 6.5v3', 'M7 10v3'],
+  chevron: 'chevronDown',
+  folder: 'folder',
+  branch: 'branch',
+  plus: 'plus',
+  star: 'star',
+  close: 'close',
+  sliders: 'sliders',
 };
+
+function createBrandNode(target, { cli = null, shellId = '', size = 13, color = '', variant = 'plain', className = 'conv-glyph' } = {}) {
+  if (window.MotionIcons) {
+    return window.MotionIcons.createBrandBadge(target, { cli, shellId, size, color, variant, className });
+  }
+  const el = textSpan(className, cli?.mark || '›_');
+  if (color || cli?.color) el.style.setProperty('--item-color', color || cli.color);
+  return el;
+}
+
+window.MotionIcons?.hydrateStaticIcons?.();
 
 function renderBranchContent(el, branch) {
   if (!el) return;
@@ -403,6 +417,8 @@ function removeProject(dirPath) {
     setTransientStatus('请先关闭该项目中的活跃会话，再移除项目。');
     return;
   }
+  const prevSaved = savedProjects.find((item) => normalizeKey(item.path) === key) || null;
+  const prevActive = activeProject;
   savedProjects = savedProjects.filter((item) => normalizeKey(item.path) !== key);
   hiddenProjects.add(key);
   saveProjectsState();
@@ -414,6 +430,95 @@ function removeProject(dirPath) {
   }
   syncProjectHeaders();
   renderProjectTree();
+  showMotionToast(`已从侧栏隐藏「${shortDirName(dirPath)}」`, {
+    tone: 'info',
+    duration: 4500,
+    actionLabel: '撤销',
+    onAction: () => {
+      hiddenProjects.delete(key);
+      if (prevSaved && !savedProjects.some((item) => normalizeKey(item.path) === key)) {
+        savedProjects.unshift(prevSaved);
+      }
+      if (prevActive && normalizeKey(prevActive) === key) {
+        activeProject = prevActive;
+        localStorage.setItem('motion-active-project', activeProject);
+      }
+      saveProjectsState();
+      syncProjectHeaders();
+      renderProjectTree();
+    },
+  });
+}
+
+let projectContextMenuBound = false;
+let contextMenuProject = null;
+
+function ensureProjectContextMenuBound() {
+  const menu = $('project-context-menu');
+  if (!menu || projectContextMenuBound) return;
+  projectContextMenuBound = true;
+  menu.addEventListener('click', async (event) => {
+    const btn = event.target.closest('[data-project-action]');
+    if (!btn || btn.disabled || !contextMenuProject) return;
+    const project = contextMenuProject;
+    const action = btn.dataset.projectAction;
+    try { menu.hidePopover(); } catch { /* already closed */ }
+
+    if (action === 'new-shell') {
+      setActiveProject(project.path);
+      openDefaultShell(project.path);
+    } else if (action === 'open-explorer') {
+      const res = await window.motion?.openDirInExplorer?.(project.path);
+      if (res && !res.ok) showMotionToast(res.error || '打开目录失败', { tone: 'error' });
+    } else if (action === 'open-editor') {
+      const editorId = window.MotionSettings?.get?.('defaultEditor') || 'auto';
+      const res = await window.motion?.openDirInEditor?.(project.path, editorId);
+      if (res?.ok) {
+        showMotionToast(`已在 ${res.editor || '编辑器'} 中打开`, { tone: 'success', duration: 1800 });
+      } else {
+        showMotionToast(res?.error || '无法在编辑器中打开', { tone: 'error' });
+      }
+    } else if (action === 'copy-path') {
+      try {
+        await navigator.clipboard.writeText(project.path);
+        showMotionToast('已复制项目路径', { tone: 'success' });
+      } catch {
+        showMotionToast('复制项目路径失败', { tone: 'error' });
+      }
+    } else if (action === 'new-collab') {
+      setActiveProject(project.path);
+      setView('collab');
+      window.collabUI?.openCreateDialog?.();
+    } else if (action === 'toggle-pin') {
+      togglePinProject(project.path);
+    } else if (action === 'hide') {
+      removeProject(project.path);
+    }
+  });
+}
+
+function openProjectContextMenu(project, event) {
+  const menu = $('project-context-menu');
+  if (!menu || !project) return;
+  ensureProjectContextMenuBound();
+  contextMenuProject = project;
+
+  const isHome = Boolean(homeDir && project.key === normalizeKey(homeDir));
+  const hideBtn = menu.querySelector('[data-project-action="hide"]');
+  if (hideBtn) hideBtn.disabled = isHome;
+
+  const pinLabel = $('project-menu-pin-label');
+  if (pinLabel) pinLabel.textContent = project.pinned ? '取消置顶' : '置顶项目';
+
+  const edInfo = typeof getPreferredEditorInfo === 'function' ? getPreferredEditorInfo() : null;
+  const edLabel = $('project-menu-editor-label');
+  if (edLabel) edLabel.textContent = edInfo ? `在 ${edInfo.name} 中打开` : '在编辑器中打开';
+
+  menu.showPopover();
+  const maxLeft = Math.max(8, innerWidth - menu.offsetWidth - 8);
+  const maxTop = Math.max(8, innerHeight - menu.offsetHeight - 8);
+  menu.style.left = `${Math.max(8, Math.min(event.clientX, maxLeft))}px`;
+  menu.style.top = `${Math.max(8, Math.min(event.clientY, maxTop))}px`;
 }
 
 async function pickAndAddProject() {
@@ -734,7 +839,10 @@ function applyTabLayoutMode(nextMode, { persist = true, autoExpandSidebar = fals
   const resolved = nextMode === 'sidebar' ? 'sidebar' : 'top';
   tabLayoutMode = resolved;
   document.documentElement.dataset.tabLayout = resolved;
-  if (persist) localStorage.setItem('motion-tab-layout', resolved);
+  if (persist) {
+    if (window.MotionSettings) window.MotionSettings.set({ tabLayout: resolved });
+    else localStorage.setItem('motion-tab-layout', resolved);
+  }
 
   const sessionList = $('session-list');
   const topStrip = $('topbar-tab-strip');
@@ -774,13 +882,22 @@ function setSettingsSection(sectionId) {
   });
   if (activeSettingsSection === 'terminal') {
     showFontPreview();
+    renderDefaultShellSelect?.();
+    syncPreferenceCheckboxes?.();
     requestAnimationFrame(() => {
       fitFontPreview();
       syncAllSlidingIndicators({ immediate: true });
     });
   } else if (activeSettingsSection === 'appearance') {
     requestAnimationFrame(() => syncAllSlidingIndicators({ immediate: true }));
+  } else if (activeSettingsSection === 'behavior') {
+    syncPreferenceCheckboxes?.();
+    renderDefaultEditorSelect?.();
+    requestAnimationFrame(() => syncAllSlidingIndicators({ immediate: true }));
+  } else if (activeSettingsSection === 'shortcuts') {
+    renderShortcutsSection?.($('settings-search')?.value || '');
   } else if (activeSettingsSection === 'resources') {
+    renderCliPrefsSection?.();
     renderProjectResources();
     renderVersionList();
   }
@@ -789,11 +906,73 @@ function setSettingsSection(sectionId) {
 function initSettingsNavigation() {
   document.querySelectorAll('.settings-nav-item').forEach((btn) => {
     btn.addEventListener('click', () => {
+      const searchEl = $('settings-search');
+      if (searchEl && searchEl.value) {
+        searchEl.value = '';
+        applySettingsSearch?.('');
+      }
       setSettingsSection(btn.dataset.settingsSection);
     });
   });
   setSettingsSection(activeSettingsSection);
 }
+
+function applySettingsSnapshotToRuntime() {
+  const S = window.MotionSettings?.getAll?.();
+  if (!S) return;
+  selectedThemeId = S.theme || 'nebula-dark';
+  selectedMaterial = normalizeMaterialMode(S.material);
+  bgOpacity = clampBgOpacity(S.bgOpacity);
+  smoothCursorMode = S.smoothCursor === 'off' ? 'off' : 'smooth';
+  cursorStyle = ['block', 'bar', 'underline'].includes(S.cursorStyle) ? S.cursorStyle : 'block';
+  cursorBlink = S.cursorBlink !== false;
+  fontSize = Math.max(minFontSize, Math.min(maxFontSize, Number(S.fontSize) || 14));
+  activeLineHeight = LINE_HEIGHTS.find((l) => l.id === S.lineHeight) || LINE_HEIGHTS[1];
+
+  const scrollback = Number(S.scrollback) || 4000;
+  for (const s of sessions.values()) {
+    try { s.terminal.options.scrollback = scrollback; } catch { /* ignore */ }
+  }
+  if (S.tabLayout !== tabLayoutMode) {
+    applyTabLayoutMode(S.tabLayout, { persist: false });
+  }
+  applyAppearance();
+  syncPreferenceCheckboxes?.();
+  renderDefaultShellSelect?.();
+  renderDefaultEditorSelect?.();
+  renderCliPrefsSection?.();
+  renderShortcutsSection?.($('settings-search')?.value || '');
+  syncShortcutTooltips();
+}
+window.applySettingsSnapshotToRuntime = applySettingsSnapshotToRuntime;
+
+function syncShortcutTooltips() {
+  const MS = window.MotionShortcuts;
+  if (!MS) return;
+  const setTitle = (id, prefix, actionId) => {
+    const el = $(id);
+    if (el) el.title = `${prefix} (${MS.getDisplayBadge(actionId)})`;
+  };
+  setTitle('toggle-sidebar', '切换侧栏', 'toggleSidebar');
+  setTitle('term-search-btn', '搜索终端', 'searchTerminal');
+  setTitle('open-palette', '命令面板', 'palette');
+  setTitle('workspace-settings', '设置', 'openSettings');
+  setTitle('collab-view', '多 CLI 协同', 'viewCollab');
+  setTitle('launchpad-view', 'CLI 启动台', 'viewLaunchpad');
+  setTitle('attention-jump-btn', '跳转到需关注会话', 'nextAttention');
+  const newBtn = $('new-conv-btn');
+  if (newBtn) {
+    newBtn.title = `新建对话或终端 (${MS.getDisplayBadge('newTab')} · Shift/中键直开默认终端)`;
+  }
+  const menu = $('terminal-context-menu');
+  if (menu) {
+    const searchKbd = menu.querySelector('[data-context-action="search"] .keycap');
+    if (searchKbd) searchKbd.textContent = MS.getDisplayBadge('searchTerminal');
+    const newKbd = menu.querySelector('[data-context-action="new-tab"] .keycap');
+    if (newKbd) newKbd.textContent = MS.getDisplayBadge('newTab');
+  }
+}
+window.syncShortcutTooltips = syncShortcutTooltips;
 
 function setView(viewName) {
   initialViewResolved = true;
@@ -964,7 +1143,16 @@ const ConvPreviewCard = (() => {
     const readBtn = $('conv-preview-read');
 
     if (glyphEl) {
-      glyphEl.textContent = payload.glyph || '›_';
+      if (window.MotionIcons) {
+        glyphEl.replaceChildren(window.MotionIcons.createBrandBadge(payload.brand || 'shell', {
+          shellId: payload.shellId || '',
+          color: payload.color || '',
+          size: 13,
+          variant: 'plain',
+        }));
+      } else {
+        glyphEl.textContent = payload.glyph || '›_';
+      }
       if (payload.color) glyphEl.style.setProperty('--item-color', payload.color);
       else glyphEl.style.removeProperty('--item-color');
     }
@@ -1021,8 +1209,7 @@ function buildHistoryConvRow(conv, targetCwd) {
 
   const mainRow = document.createElement('div');
   mainRow.className = 'conv-row-main';
-  const glyph = textSpan('conv-glyph', cli?.mark || '›_');
-  if (cli?.color) glyph.style.setProperty('--item-color', cli.color);
+  const glyph = createBrandNode(conv.cliId || 'shell', { cli, size: 12, className: 'conv-glyph' });
   mainRow.append(
     glyph,
     textSpan('conv-title', conv.title),
@@ -1035,6 +1222,7 @@ function buildHistoryConvRow(conv, targetCwd) {
   }
 
   ConvPreviewCard.attach(convBtn, {
+    brand: conv.cliId || 'shell',
     glyph: cli?.mark || '›_',
     color: cli?.color,
     cliName: cli?.name || conv.cliId,
@@ -1097,6 +1285,11 @@ function renderProjectTree() {
     row.dataset.active = String(isActive);
     row.dataset.projectKey = project.key;
     row.title = project.path;
+    row.addEventListener('contextmenu', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      openProjectContextMenu(project, event);
+    });
 
     const chevron = document.createElement('span');
     chevron.className = 'project-chevron';
@@ -1213,8 +1406,7 @@ function renderProjectTree() {
 
       const mainRow = document.createElement('div');
       mainRow.className = 'conv-row-main';
-      const glyph = textSpan('conv-glyph', cli?.mark || '›_');
-      if (cli?.color) glyph.style.setProperty('--item-color', cli.color);
+      const glyph = createBrandNode(session.target, { cli, shellId: session.shellId || '', size: 12, className: 'conv-glyph' });
       const dot = textSpan('conv-dot', '');
       dot.dataset.ended = String(session.ended || session.lazy);
       dot.dataset.agentState = convBtn.dataset.agentState;
@@ -1227,6 +1419,8 @@ function renderProjectTree() {
 
       if (matchedHistory) {
         ConvPreviewCard.attach(convBtn, {
+          brand: session.target,
+          shellId: session.shellId || '',
           glyph: cli?.mark || '›_',
           color: cli?.color,
           cliName: cli?.name || session.target,
@@ -1425,7 +1619,7 @@ function renderLaunchpad() {
 
     const idWrap = document.createElement('div');
     idWrap.className = 'cli-card-id';
-    const glyph = textSpan('cli-glyph-lg', item.mark);
+    const glyph = createBrandNode(item.id, { cli: item, size: 20, variant: 'tile', className: 'cli-glyph-lg' });
     const titleWrap = document.createElement('div');
     titleWrap.className = 'cli-title-wrap';
     const nameRow = document.createElement('div');
@@ -1515,8 +1709,7 @@ function renderNewConvPopover() {
       mainBtn.className = 'popover-item';
       mainBtn.title = '点击快速启动，按住 Shift 配置分支与模型';
       const left = textSpan('popover-item-left', '');
-      const glyph = textSpan('conv-glyph', item.mark);
-      glyph.style.setProperty('--item-color', item.color);
+      const glyph = createBrandNode(item.id, { cli: item, size: 13, className: 'conv-glyph' });
       left.append(glyph, textSpan('', item.name));
       mainBtn.append(left, textSpan('conv-meta', item.command));
 
@@ -1552,7 +1745,7 @@ function renderNewConvPopover() {
     });
     btn.className = 'popover-item';
     const left = textSpan('popover-item-left', '');
-    left.append(textSpan('conv-glyph', '›_'), textSpan('', shell.label));
+    left.append(createBrandNode('shell', { shellId: shell.id, size: 13, className: 'conv-glyph' }), textSpan('', shell.label));
     btn.append(left, textSpan('conv-meta', shell.shortLabel));
     container.append(btn);
   }
@@ -1593,9 +1786,7 @@ function renderEmptyStateActions() {
       btn.replaceChildren();
       btn.className = 'cli-shortcut';
       btn.title = item.installed ? `快速启动 ${item.name}（Shift+点击配置参数）` : `安装 ${item.name}`;
-      const glyph = textSpan('conv-glyph', item.mark);
-      glyph.style.setProperty('--item-color', item.color);
-      glyph.setAttribute('aria-hidden', 'true');
+      const glyph = createBrandNode(item.id, { cli: item, size: 13, className: 'conv-glyph' });
       btn.append(glyph, textSpan('', item.name));
       if (!item.installed) btn.append(textSpan('conv-meta', '安装'));
       if (availableUpdate(item)) btn.append(textSpan('new-version', '有新版'));
@@ -1622,8 +1813,9 @@ function renderEmptyStateActions() {
     ? availableShells
     : [{ id: 'powershell', label: 'PowerShell', shortLabel: 'PS' }];
   for (const shell of shells) {
-    const btn = button(shell.label, () => openSession('shell', shell.label, { shellId: shell.id, cwd: activeProject || homeDir }));
-    btn.className = 'button ghost mini';
+    const btn = button('', () => openSession('shell', shell.label, { shellId: shell.id, cwd: activeProject || homeDir }));
+    btn.className = 'button ghost mini shell-shortcut-btn';
+    btn.append(createBrandNode('shell', { shellId: shell.id, size: 12, className: 'conv-glyph' }), textSpan('', shell.label));
     shellContainer.append(btn);
   }
 }
@@ -1632,31 +1824,38 @@ function renderEmptyStateActions() {
 function setMaterialMode(nextMaterial) {
   const resolved = normalizeMaterialMode(nextMaterial);
   selectedMaterial = resolved;
-  localStorage.setItem('motion-material', resolved);
+  if (window.MotionSettings) window.MotionSettings.set({ material: resolved });
+  else localStorage.setItem('motion-material', resolved);
   applyAppearance();
 }
 
 function setBgOpacity(nextOpacity, { persist = true } = {}) {
   bgOpacity = clampBgOpacity(nextOpacity);
-  if (persist) localStorage.setItem('motion-bg-opacity', String(bgOpacity));
+  if (persist) {
+    if (window.MotionSettings) window.MotionSettings.set({ bgOpacity });
+    else localStorage.setItem('motion-bg-opacity', String(bgOpacity));
+  }
   applyAppearance();
 }
 
 function setSmoothCursorMode(nextMode) {
   smoothCursorMode = nextMode === 'off' ? 'off' : 'smooth';
-  localStorage.setItem('motion-smooth-cursor', smoothCursorMode);
+  if (window.MotionSettings) window.MotionSettings.set({ smoothCursor: smoothCursorMode });
+  else localStorage.setItem('motion-smooth-cursor', smoothCursorMode);
   applyAppearance();
 }
 
 function setCursorStyle(nextStyle) {
   cursorStyle = ['block', 'bar', 'underline'].includes(nextStyle) ? nextStyle : 'block';
-  localStorage.setItem('motion-cursor-style', cursorStyle);
+  if (window.MotionSettings) window.MotionSettings.set({ cursorStyle });
+  else localStorage.setItem('motion-cursor-style', cursorStyle);
   applyAppearance();
 }
 
 function setCursorBlink(enabled) {
   cursorBlink = Boolean(enabled);
-  localStorage.setItem('motion-cursor-blink', cursorBlink ? '1' : '0');
+  if (window.MotionSettings) window.MotionSettings.set({ cursorBlink });
+  else localStorage.setItem('motion-cursor-blink', cursorBlink ? '1' : '0');
   applyAppearance();
 }
 
@@ -1817,7 +2016,8 @@ function renderAppearanceControls() {
 
     const systemBtn = button('', () => {
       selectedThemeId = 'system';
-      localStorage.setItem('motion-theme', 'system');
+      if (window.MotionSettings) window.MotionSettings.set({ theme: 'system' });
+      else localStorage.setItem('motion-theme', 'system');
       applyAppearance();
     });
     systemBtn.className = 'theme-option';
@@ -1830,7 +2030,8 @@ function renderAppearanceControls() {
     for (const item of TERMINAL_THEMES) {
       const btn = button('', () => {
         selectedThemeId = item.id;
-        localStorage.setItem('motion-theme', item.id);
+        if (window.MotionSettings) window.MotionSettings.set({ theme: item.id });
+        else localStorage.setItem('motion-theme', item.id);
         applyAppearance();
       });
       btn.className = 'theme-option';
@@ -1866,7 +2067,8 @@ function renderAppearanceControls() {
 
   renderSegmentedOptions($('line-height-list'), LINE_HEIGHTS, activeLineHeight.id, (lh) => {
     activeLineHeight = lh;
-    localStorage.setItem('motion-line-height', lh.id);
+    if (window.MotionSettings) window.MotionSettings.set({ lineHeight: lh.id });
+    else localStorage.setItem('motion-line-height', lh.id);
     applyAppearance();
   });
 
@@ -1888,7 +2090,8 @@ colorSchemePreference.addEventListener('change', () => {
 
 function setFontSize(nextSize) {
   fontSize = Math.max(minFontSize, Math.min(maxFontSize, nextSize));
-  localStorage.setItem('motion-font-size', String(fontSize));
+  if (window.MotionSettings) window.MotionSettings.set({ fontSize });
+  else localStorage.setItem('motion-font-size', String(fontSize));
   applyAppearance();
 }
 
@@ -1959,7 +2162,7 @@ function scheduleSearchRefresh() {
 }
 
 /* Floating Liquid Glass Toast Notifications */
-function showMotionToast(message, { tone = 'info', duration = 2600 } = {}) {
+function showMotionToast(message, { tone = 'info', duration = 2600, actionLabel = '', onAction = null } = {}) {
   const stack = $('toast-stack');
   if (!stack || !message) return null;
 
@@ -1975,7 +2178,11 @@ function showMotionToast(message, { tone = 'info', duration = 2600 } = {}) {
   item.className = 'toast-item';
   item.dataset.tone = safeTone;
   item.setAttribute('role', safeTone === 'error' || safeTone === 'warning' ? 'alert' : 'status');
-  item.textContent = String(message);
+
+  const msgEl = document.createElement('span');
+  msgEl.className = 'toast-msg';
+  msgEl.textContent = String(message);
+  item.append(msgEl);
 
   let dismissed = false;
   let timer = null;
@@ -1999,6 +2206,19 @@ function showMotionToast(message, { tone = 'info', duration = 2600 } = {}) {
     setTimeout(cleanup, 260);
   };
   item._dismissToast = dismiss;
+
+  if (actionLabel && typeof onAction === 'function') {
+    const actBtn = document.createElement('button');
+    actBtn.type = 'button';
+    actBtn.className = 'toast-action-btn';
+    actBtn.textContent = actionLabel;
+    actBtn.addEventListener('click', (event) => {
+      event.stopPropagation();
+      dismiss(true);
+      onAction();
+    });
+    item.append(actBtn);
+  }
   item.addEventListener('click', () => dismiss());
 
   stack.append(item);
@@ -2075,6 +2295,40 @@ function syncSessionRowState(session) {
   }
   if (session === active) updateStatusBar();
   if (session.collab) window.collabUI?.onSessionStateChanged(session);
+  updateAttentionIndicator();
+}
+
+function getAttentionSessions() {
+  return Array.from(sessions.values()).filter(
+    (s) => !s.disposed && (s.agentState === 'attention' || s.unread),
+  );
+}
+
+function updateAttentionIndicator() {
+  const btn = $('attention-jump-btn');
+  const countEl = $('attention-jump-count');
+  if (!btn) return;
+  const pending = getAttentionSessions().filter((s) => s !== active || currentViewName !== 'terminal');
+  btn.hidden = pending.length === 0;
+  if (countEl) countEl.textContent = String(pending.length);
+  if (pending.length) {
+    const first = pending[0];
+    const badge = window.MotionShortcuts?.getDisplayBadge?.('nextAttention') || 'Ctrl⇧N';
+    btn.title = `${pending.length} 个会话需关注：${first.title} (${badge})`;
+  }
+}
+
+function jumpToNextAttentionSession() {
+  const list = getAttentionSessions();
+  if (!list.length) {
+    showMotionToast('当前没有需关注的会话', { tone: 'info', duration: 1600 });
+    return;
+  }
+  const idx = list.indexOf(active);
+  const next = list[(idx + 1) % list.length];
+  setView('terminal');
+  selectSession(next);
+  if (next.lazy) activateLazySession(next);
 }
 
 function setSessionAgentState(session, nextState) {
@@ -2236,55 +2490,24 @@ function pumpOutput(session) {
   });
 }
 
-function createSessionBrandIcon(target, cli) {
+function createSessionBrandIcon(target, cli, shellId = '') {
+  if (window.MotionIcons) {
+    const wrap = window.MotionIcons.createBrandBadge(target, {
+      cli,
+      shellId,
+      size: 13,
+      variant: 'plain',
+      className: 'session-brand-icon',
+    });
+    wrap.dataset.target = target || 'shell';
+    return wrap;
+  }
   const wrap = document.createElement('span');
   wrap.className = 'session-brand-icon';
   wrap.dataset.target = target || 'shell';
   wrap.setAttribute('aria-hidden', 'true');
   if (cli?.color) wrap.style.setProperty('--brand-color', cli.color);
-
-  if (target === 'claude') {
-    wrap.style.setProperty('--brand-color', cli?.color || '#e5875b');
-    const svg = createSvgIcon([
-      'M8 2.2v11.6',
-      'M2.2 8h11.6',
-      'M3.9 3.9l8.2 8.2',
-      'M12.1 3.9l-8.2 8.2',
-    ], 13, { className: 'brand-svg' });
-    wrap.append(svg);
-    return wrap;
-  }
-  if (target === 'codex') {
-    wrap.style.setProperty('--brand-color', cli?.color || '#52d198');
-    const svg = createSvgIcon([
-      'M8 2.6a3 3 0 0 1 2.6 1.5l1.7 3a3 3 0 0 1 0 3l-1.7 3A3 3 0 0 1 8 14.6',
-      'M8 13.4a3 3 0 0 1-2.6-1.5l-1.7-3a3 3 0 0 1 0-3l1.7-3A3 3 0 0 1 8 1.4',
-      'M6 8a2 2 0 1 0 4 0a2 2 0 1 0-4 0',
-    ], 13, { className: 'brand-svg' });
-    wrap.append(svg);
-    return wrap;
-  }
-  if (target === 'antigravity') {
-    wrap.style.setProperty('--brand-color', cli?.color || '#828fff');
-    const svg = createSvgIcon([
-      'M8 2.2l1.8 4 4 1.8-4 1.8-1.8 4-1.8-4-4-1.8 4-1.8z',
-    ], 13, { filled: true, className: 'brand-svg' });
-    wrap.append(svg);
-    return wrap;
-  }
-  if (target === 'pi') {
-    wrap.style.setProperty('--brand-color', cli?.color || '#7cb7ff');
-    wrap.textContent = 'π';
-    wrap.classList.add('is-glyph');
-    return wrap;
-  }
-  if (cli?.mark && target !== 'shell') {
-    wrap.textContent = cli.mark;
-    wrap.classList.add('is-glyph');
-    return wrap;
-  }
-  const svg = createSvgIcon(['M3.6 5.2 6.8 8l-3.2 2.8', 'M8.4 10.8h4'], 12, { className: 'brand-svg' });
-  wrap.append(svg);
+  wrap.textContent = cli?.mark || '›_';
   return wrap;
 }
 
@@ -2354,7 +2577,11 @@ function selectSession(session) {
     $('terminal-empty').hidden = Boolean(session);
   }
   updateSessionBadge();
+  updateAttentionIndicator();
   renderSessionStatus(session);
+  hideSelectionFloatingBar?.();
+  syncScrollBottomButton?.(session);
+  syncTabStripOverflow();
 
   if (session) {
     clearSessionUnread(session);
@@ -2420,22 +2647,67 @@ function requestCloseSession(session) {
   (submitBtn || cancelBtn)?.focus();
 }
 
-function requestCloseOtherSessions(keepSession) {
-  if (!keepSession || keepSession.disposed) return;
-  const others = Array.from(sessions.values()).filter((s) => s !== keepSession && !s.disposed);
-  if (!others.length) return;
-  const running = others.filter((s) => !s.ended && !s.lazy);
-  if (!running.length || !isConfirmCloseEnabled()) {
-    for (const other of others) removeSession(other);
+const closedSessionsStack = [];
+const maxClosedSessionsHistory = 10;
+
+function recordClosedSession(session) {
+  if (!session || session.operation || session.collab) return;
+  closedSessionsStack.push({
+    target: session.target,
+    title: session.title,
+    cwd: session.cwd,
+    shellId: session.shellId || undefined,
+    mode: session.target === 'shell' ? 'new' : (session.resumeId || session.resolvedSessionRef ? 'resume' : (session.mode || 'continue')),
+    resumeId: session.resumeId || session.resolvedSessionRef || '',
+    model: session.model || undefined,
+    effort: session.effort || undefined,
+    extraArgs: Array.isArray(session.extraArgs) ? [...session.extraArgs] : [],
+  });
+  if (closedSessionsStack.length > maxClosedSessionsHistory) {
+    closedSessionsStack.shift();
+  }
+}
+
+async function reopenLastClosedSession() {
+  if (!closedSessionsStack.length) {
+    showMotionToast('没有可恢复的最近关闭标签', { tone: 'info', duration: 1600 });
     return;
   }
-  if (others.length === 1 && running.length === 1) {
+  if (sessions.size >= maxSessions) {
+    showMotionToast(`最多同时打开 ${maxSessions} 个终端`, { tone: 'warning' });
+    return;
+  }
+  const snap = closedSessionsStack.pop();
+  const opened = await openSession(snap.target, snap.title, {
+    cwd: snap.cwd,
+    shellId: snap.shellId,
+    mode: snap.mode,
+    resumeId: snap.resumeId,
+    model: snap.model,
+    effort: snap.effort,
+    extraArgs: snap.extraArgs,
+  });
+  if (opened) {
+    showMotionToast(`已恢复标签「${snap.title}」`, { tone: 'success', duration: 1800 });
+  }
+}
+
+function requestCloseSessionsBatch(targets, keepSession, headingText) {
+  const list = targets.filter((s) => s && !s.disposed);
+  if (!list.length) return;
+  const running = list.filter((s) => !s.ended && !s.lazy);
+  if (!running.length || !isConfirmCloseEnabled()) {
+    for (const s of list) removeSession(s);
+    if (keepSession && !keepSession.disposed && active !== keepSession) selectSession(keepSession);
+    return;
+  }
+  if (list.length === 1 && running.length === 1) {
     requestCloseSession(running[0]);
     return;
   }
   const dialog = $('confirm-close-dialog');
   if (!dialog) {
-    for (const other of others) removeSession(other);
+    for (const s of list) removeSession(s);
     return;
   }
   if (dialog.open) return;
@@ -2443,7 +2715,7 @@ function requestCloseOtherSessions(keepSession) {
   const msgEl = $('confirm-close-message');
   const cancelBtn = $('confirm-close-cancel');
   const submitBtn = $('confirm-close-submit');
-  if (titleEl) titleEl.textContent = `关闭其他 ${others.length} 个标签？`;
+  if (titleEl) titleEl.textContent = headingText || `关闭 ${list.length} 个标签？`;
   if (msgEl) msgEl.textContent = `其中有 ${running.length} 个会话仍在运行，关闭将立即终止关联进程。`;
 
   const lifetime = new AbortController();
@@ -2451,10 +2723,10 @@ function requestCloseOtherSessions(keepSession) {
     lifetime.abort();
     if (dialog.open) dialog.close();
     if (confirmed) {
-      for (const other of others) {
-        if (!other.disposed) removeSession(other);
+      for (const s of list) {
+        if (!s.disposed) removeSession(s);
       }
-      if (!keepSession.disposed && active !== keepSession) {
+      if (keepSession && !keepSession.disposed && active !== keepSession) {
         selectSession(keepSession);
       }
     } else {
@@ -2469,6 +2741,28 @@ function requestCloseOtherSessions(keepSession) {
   }, { once: true });
   dialog.showModal();
   (submitBtn || cancelBtn)?.focus();
+}
+
+function requestCloseOtherSessions(keepSession) {
+  if (!keepSession || keepSession.disposed) return;
+  const others = Array.from(sessions.values()).filter((s) => s !== keepSession && !s.disposed);
+  requestCloseSessionsBatch(others, keepSession, `关闭其他 ${others.length} 个标签？`);
+}
+
+function requestCloseRightSessions(anchorSession) {
+  if (!anchorSession || anchorSession.disposed) return;
+  const list = Array.from(sessions.values());
+  const idx = list.indexOf(anchorSession);
+  if (idx < 0 || idx >= list.length - 1) return;
+  const rightTargets = list.slice(idx + 1);
+  requestCloseSessionsBatch(rightTargets, anchorSession, `关闭右侧 ${rightTargets.length} 个标签？`);
+}
+
+function closeEndedSessions() {
+  const ended = Array.from(sessions.values()).filter((s) => !s.disposed && s.ended);
+  if (!ended.length) return;
+  for (const s of ended) removeSession(s);
+  showMotionToast(`已关闭 ${ended.length} 个已结束标签`, { tone: 'info', duration: 1800 });
 }
 
 function ensureTabContextMenuBound() {
@@ -2498,6 +2792,10 @@ function ensureTabContextMenuBound() {
       }
     } else if (action === 'handoff') {
       openHandoffMenu(session);
+    } else if (action === 'close-right') {
+      requestCloseRightSessions(session);
+    } else if (action === 'close-ended') {
+      closeEndedSessions();
     } else if (action === 'close-others') {
       requestCloseOtherSessions(session);
     } else if (action === 'close') {
@@ -2512,6 +2810,11 @@ function openTabContextMenu(session, event) {
   ensureTabContextMenuBound();
   contextMenuTabSession = session;
 
+  const list = Array.from(sessions.values());
+  const idx = list.indexOf(session);
+  const hasRight = idx >= 0 && idx < list.length - 1;
+  const hasEnded = list.some((s) => !s.disposed && s.ended);
+
   const setDisabled = (action, disabled) => {
     const btn = menu.querySelector(`[data-tab-action="${action}"]`);
     if (btn) btn.disabled = Boolean(disabled);
@@ -2520,6 +2823,8 @@ function openTabContextMenu(session, event) {
   setDisabled('restart', !session.ended || Boolean(session.operation && session.exitCode === 0));
   setDisabled('copy-cwd', !session.cwd);
   setDisabled('handoff', !HANDOFF_SOURCES.includes(session.target));
+  setDisabled('close-right', !hasRight);
+  setDisabled('close-ended', !hasEnded);
   setDisabled('close-others', sessions.size <= 1);
   setDisabled('close', session.closeBtn?.disabled);
 
@@ -2545,9 +2850,7 @@ function openHandoffMenu(session) {
     item.setAttribute('role', 'menuitem');
     const left = document.createElement('span');
     left.className = 'popover-item-left';
-    const mark = textSpan('', cli.mark);
-    mark.style.color = cli.color;
-    mark.style.fontFamily = 'var(--mono)';
+    const mark = createBrandNode(cli.id, { cli, size: 13, className: 'conv-glyph' });
     left.append(mark, textSpan('', cli.name));
     item.append(left);
     menu.append(item);
@@ -2596,6 +2899,7 @@ async function handoffSession(session, cli) {
 
 function removeSession(session) {
   if (!session || session.disposed) return;
+  recordClosedSession(session);
   const listBefore = Array.from(sessions.values());
   const oldIndex = listBefore.indexOf(session);
 
@@ -2711,6 +3015,7 @@ async function startSessionProcess(session) {
       mode: session.mode,
       model: session.model,
       effort: session.effort,
+      extraArgs: Array.isArray(session.extraArgs) && session.extraArgs.length ? session.extraArgs : null,
       resumeId: session.resumeId,
       handoffPath: session.handoffPath || null,
       collabPromptPath: session.collabPromptPath || null,
@@ -2785,8 +3090,17 @@ async function restartActiveSession(options = {}) {
   if (active === session) session.terminal.focus();
 }
 
+function getPreferredShellId() {
+  const pref = window.MotionSettings?.get?.('defaultShell') || '';
+  if (pref && availableShells.some((s) => s.id === pref)) return pref;
+  return availableShells[0]?.id || 'powershell';
+}
+
 function openDefaultShell(cwd) {
-  const defaultShell = availableShells[0] || { id: 'powershell', label: 'PowerShell' };
+  const preferredId = getPreferredShellId();
+  const defaultShell = availableShells.find((s) => s.id === preferredId)
+    || availableShells[0]
+    || { id: 'powershell', label: 'PowerShell' };
   return openSession('shell', defaultShell.label, { shellId: defaultShell.id, cwd: cwd || activeProject || homeDir });
 }
 
@@ -2800,8 +3114,13 @@ function createLazyOverlay(session) {
   const cli = getCliById(session.target) || (typeof CLI_FALLBACK_META !== 'undefined' ? CLI_FALLBACK_META[session.target] : null);
   const head = document.createElement('div');
   head.className = 'lazy-session-head';
-  const mark = textSpan('lazy-session-mark', cli?.mark || '›_');
-  if (cli?.color) mark.style.setProperty('--item-color', cli.color);
+  const mark = createBrandNode(session.target, {
+    cli,
+    shellId: session.shellId || '',
+    size: 18,
+    variant: 'tile',
+    className: 'lazy-session-mark',
+  });
   const titleEl = textSpan('lazy-session-title', session.title);
   head.append(mark, titleEl);
 
@@ -2854,18 +3173,22 @@ async function openSession(target, title, options = {}) {
     const choice = await chooseLaunch(target, sessionCwd, launchOpts);
     if (!choice) return null;
     Object.assign(launchOpts, choice);
-  } else if (target === 'pi' || target === 'antigravity') {
+  } else if (target !== 'shell' && target !== 'maintenance') {
+    const pref = window.MotionSettings?.getCliPref?.(target) || {};
     if (launchOpts.model === undefined) {
-      launchOpts.model = localStorage.getItem('motion-model-' + target) || '';
+      launchOpts.model = pref.model || localStorage.getItem('motion-model-' + target) || '';
     }
     if (launchOpts.effort === undefined) {
-      launchOpts.effort = localStorage.getItem('motion-effort-' + target) || '';
+      launchOpts.effort = pref.effort || localStorage.getItem('motion-effort-' + target) || '';
+    }
+    if (launchOpts.extraArgs === undefined && pref.extraArgs) {
+      launchOpts.extraArgs = window.MotionSettings?.parseExtraArgs?.(pref.extraArgs) || [];
     }
   }
 
   await document.fonts.load('14px "Motion Symbols"', '\ue0b0').catch(() => {});
   const id = ++sessionCounter;
-  const shellId = launchOpts.shellId || (target === 'shell' ? availableShells[0]?.id : undefined);
+  const shellId = launchOpts.shellId || (target === 'shell' ? getPreferredShellId() : undefined);
 
   const pane = document.createElement('div');
   pane.className = 'terminal-pane';
@@ -2876,6 +3199,7 @@ async function openSession(target, title, options = {}) {
   const termTheme = typeof buildTerminalTheme === 'function'
     ? buildTerminalTheme(activeTheme, { material: selectedMaterial, opacity: bgOpacity / 100 })
     : (activeTheme.terminal || activeTheme.theme);
+  const configuredScrollback = Number(window.MotionSettings?.get?.('scrollback')) || 4000;
   const terminal = new Terminal({
     allowTransparency: true,
     cursorStyle,
@@ -2883,7 +3207,7 @@ async function openSession(target, title, options = {}) {
     fontFamily: terminalFontFamily(),
     fontSize,
     lineHeight: activeLineHeight.value,
-    scrollback: 4000,
+    scrollback: configuredScrollback,
     theme: termTheme,
     windowsPty: { backend: 'conpty' },
   });
@@ -2894,6 +3218,8 @@ async function openSession(target, title, options = {}) {
   const cli = getCliById(target) || (typeof CLI_FALLBACK_META !== 'undefined' ? CLI_FALLBACK_META[target] : null);
   const wrapper = document.createElement('div');
   wrapper.className = 'session-tab';
+  wrapper.dataset.sessionId = String(id);
+  wrapper.draggable = true;
   wrapper.dataset.agentState = isLazy ? 'paused' : 'running';
   wrapper.dataset.unread = 'false';
   wrapper.dataset.lazy = String(isLazy);
@@ -2907,7 +3233,7 @@ async function openSession(target, title, options = {}) {
   });
   tab.className = 'session-tab-btn';
   tab.title = sessionCwd ? `${title} · ${sessionCwd}` : title;
-  const brandIcon = createSessionBrandIcon(target, cli);
+  const brandIcon = createSessionBrandIcon(target, cli, shellId);
   const titleEl = textSpan('session-tab-title', title);
   const shellTagText = resolveShellShortTag(target, shellId);
   const dot = createPebrelStatusIndicator(isLazy ? 'paused' : 'running', isLazy);
@@ -2945,6 +3271,7 @@ async function openSession(target, title, options = {}) {
     collab: launchOpts.collab || null,
     model: launchOpts.model,
     effort: launchOpts.effort,
+    extraArgs: Array.isArray(launchOpts.extraArgs) ? launchOpts.extraArgs : [],
     title,
     cwd: sessionCwd,
     startedAtMs: Date.now(),
@@ -2980,6 +3307,8 @@ async function openSession(target, title, options = {}) {
     acknowledgedToMain: 0,
   };
   sessions.set(id, session);
+  bindTabDragReorder(session);
+  syncTabStripOverflow();
   session.smoothCursor = typeof window.createSmoothCursor === 'function'
     ? window.createSmoothCursor(session, getCursorConfig)
     : null;
@@ -3070,6 +3399,7 @@ async function openSession(target, title, options = {}) {
 async function restoreSavedSessions() {
   if (initialSessionsRestored) return;
   initialSessionsRestored = true;
+  if (window.MotionSettings?.get?.('restoreSessions') === 'off') return;
   const saved = loadJson('motion-open-sessions', null);
   const items = Array.isArray(saved?.sessions) ? saved.sessions.slice(0, maxSessions) : [];
   if (!items.length || sessions.size > 0) return;
@@ -3231,10 +3561,13 @@ const commandPalette = createCommandPalette({
         const cli = getCliById(session.target);
         const stateText = AGENT_STATE_LABELS[session.agentState] || (session.ended ? '已退出' : '运行中');
         items.push({
+          id: `tab:${session.id}`,
+          kind: 'session',
           group: '已打开标签',
           label: session.title,
           sub: `${stateText} · ${shortDirName(session.cwd)}`,
-          glyph: cli?.mark || '›_',
+          brand: session.target,
+          shellId: session.shellId || '',
           color: cli?.color,
           keywords: `tab session switch open ${session.title} ${session.cwd} ${session.target}`,
           run: () => {
@@ -3248,19 +3581,23 @@ const commandPalette = createCommandPalette({
     for (const cli of catalog) {
       if (cli.installed) {
         items.push({
+          id: `cli-new:${cli.id}`,
+          kind: 'command',
           group: '启动 AI CLI',
           label: `新建 ${cli.name} 对话`,
           sub: shortDirName(activeProject || homeDir),
-          glyph: cli.mark,
+          brand: cli.id,
           color: cli.color,
           keywords: `run launch cli ${cli.id} ${cli.command}`,
           run: () => openSession(cli.id, cli.name, { cwd: activeProject || homeDir }),
         });
         items.push({
+          id: `cli-cont:${cli.id}`,
+          kind: 'command',
           group: '启动 AI CLI',
           label: `续聊上次 ${cli.name}`,
           sub: `${cli.command} continue`,
-          glyph: cli.mark,
+          brand: cli.id,
           color: cli.color,
           keywords: `continue resume ${cli.id} ${cli.command}`,
           run: () => openSession(cli.id, `${cli.name} · 续聊`, { cwd: activeProject || homeDir, mode: 'continue' }),
@@ -3271,10 +3608,12 @@ const commandPalette = createCommandPalette({
     for (const project of getAllProjects()) {
       const branch = getGitBranch(project.path);
       items.push({
+        id: `project:${project.key}`,
+        kind: 'project',
         group: '切换项目',
         label: shortDirName(project.path),
-        sub: branch ? `⎇ ${branch} · ${project.path}` : project.path,
-        glyph: '⌂',
+        sub: branch ? `${branch} · ${project.path}` : project.path,
+        icon: 'folder',
         keywords: `project folder dir ${project.path} ${branch}`,
         run: () => showProject(project.path),
       });
@@ -3287,10 +3626,12 @@ const commandPalette = createCommandPalette({
       if (conv.cwd) subParts.push(shortDirName(conv.cwd));
       if (shortSum) subParts.push(shortSum);
       items.push({
+        id: `history:${conv.cliId}:${conv.id}`,
+        kind: 'project',
         group: '恢复历史对话',
         label: conv.title,
         sub: subParts.join(' · '),
-        glyph: cli?.mark || '›_',
+        brand: conv.cliId || 'shell',
         color: cli?.color,
         keywords: `history resume conversation ${conv.cliId} ${conv.cwd} ${conv.summary || ''} ${conv.firstPrompt || ''} ${conv.lastReply || ''}`,
         run: () => resumeHistoryConversation(conv, conv.cwd || activeProject || homeDir),
@@ -3300,20 +3641,25 @@ const commandPalette = createCommandPalette({
     const shells = availableShells.length ? availableShells : [{ id: 'powershell', label: 'PowerShell', shortLabel: 'PS' }];
     for (const shell of shells) {
       items.push({
+        id: `shell:${shell.id}`,
+        kind: 'command',
         group: '新建 Shell',
         label: `新建 ${shell.label}`,
         sub: shortDirName(activeProject || homeDir),
-        shortcut: shell === shells[0] ? 'Ctrl⇧T' : undefined,
-        glyph: '›_',
+        shortcut: shell.id === getPreferredShellId?.() ? 'Ctrl⇧T' : undefined,
+        brand: 'shell',
+        shellId: shell.id,
         keywords: `shell terminal ${shell.id} ${shell.shortLabel}`,
         run: () => openSession('shell', shell.label, { shellId: shell.id, cwd: activeProject || homeDir }),
       });
     }
 
     items.push({
+      id: 'theme:system',
+      kind: 'theme',
       group: '终端主题',
       label: '切换主题：跟随系统',
-      glyph: '◐',
+      icon: 'monitor',
       keywords: 'theme system auto light dark',
       run: () => {
         selectedThemeId = 'system';
@@ -3323,9 +3669,11 @@ const commandPalette = createCommandPalette({
     });
     for (const theme of TERMINAL_THEMES) {
       items.push({
+        id: `theme:${theme.id}`,
+        kind: 'theme',
         group: '终端主题',
         label: `切换主题：${theme.name}`,
-        glyph: '◐',
+        icon: theme.mode === 'light' ? 'sun' : 'moon',
         color: theme.accent,
         keywords: `theme color ${theme.id} ${theme.name} ${theme.mode || ''}`,
         run: () => {
@@ -3337,10 +3685,12 @@ const commandPalette = createCommandPalette({
     }
     items.push(
       {
+        id: 'material:acrylic',
+        kind: 'theme',
         group: '终端主题',
         label: '切换亚克力通透材质',
         sub: selectedMaterial === 'acrylic' ? '当前已启用' : 'Windows 原生亚克力模糊透出',
-        glyph: '◇',
+        icon: 'sparkles',
         keywords: 'material acrylic glass blur 亚克力 毛玻璃 材质',
         run: () => {
           setMaterialMode('acrylic');
@@ -3348,10 +3698,12 @@ const commandPalette = createCommandPalette({
         },
       },
       {
+        id: 'material:mica',
+        kind: 'theme',
         group: '终端主题',
         label: '切换 Mica 轻玻璃材质',
         sub: selectedMaterial === 'mica' ? '当前已启用' : '柔和采色轻玻璃背景',
-        glyph: '◈',
+        icon: 'layers',
         keywords: 'material mica glass 轻玻璃 材质',
         run: () => {
           setMaterialMode('mica');
@@ -3359,10 +3711,12 @@ const commandPalette = createCommandPalette({
         },
       },
       {
+        id: 'material:solid',
+        kind: 'theme',
         group: '终端主题',
         label: '切换经典纯色',
         sub: selectedMaterial === 'solid' ? '当前已启用' : '使用高对比度经典纯色界面',
-        glyph: '◼',
+        icon: 'monitor',
         keywords: 'material solid classic opaque 经典纯色 材质',
         run: () => {
           setMaterialMode('solid');
@@ -3370,9 +3724,11 @@ const commandPalette = createCommandPalette({
         },
       },
       {
+        id: 'layout:tabs',
+        kind: 'theme',
         group: '终端主题',
         label: tabLayoutMode === 'top' ? '切换为侧边胶囊标签布局' : '切换为顶部融合标签布局',
-        glyph: '◧',
+        icon: tabLayoutMode === 'top' ? 'panelLeft' : 'panelTop',
         keywords: 'tabs layout top sidebar pebrel 标签布局 顶部 侧边',
         run: () => {
           const next = tabLayoutMode === 'top' ? 'sidebar' : 'top';
@@ -3381,9 +3737,11 @@ const commandPalette = createCommandPalette({
         },
       },
       {
+        id: 'cursor:smooth',
+        kind: 'theme',
         group: '终端主题',
         label: smoothCursorMode === 'smooth' ? '关闭平滑光标' : '开启平滑光标 (90ms)',
-        glyph: '▮',
+        icon: 'cursor',
         keywords: 'cursor smooth blink 光标 平滑',
         run: () => {
           const next = smoothCursorMode === 'smooth' ? 'off' : 'smooth';
@@ -3395,45 +3753,77 @@ const commandPalette = createCommandPalette({
 
     items.push(
       {
+        id: 'cmd:new-project',
+        kind: 'command',
         group: '工作区操作',
         label: '新建项目…',
-        glyph: '+',
+        icon: 'folderPlus',
         keywords: 'new init project git',
         run: () => openProjectDialog('init'),
       },
       {
+        id: 'cmd:clone-project',
+        kind: 'command',
         group: '工作区操作',
         label: '克隆 Git 仓库…',
-        glyph: '↓',
+        icon: 'download',
         keywords: 'clone repo github git',
         run: () => openProjectDialog('clone'),
       },
       {
+        id: 'cmd:open-project',
+        kind: 'command',
         group: '工作区操作',
         label: '打开已有项目目录…',
-        glyph: '⌂',
+        icon: 'folderOpen',
         keywords: 'add open project folder directory',
         run: pickAndAddProject,
       },
       {
+        id: 'cmd:switch-branch',
+        kind: 'command',
         group: '工作区操作',
         label: '切换项目 Git 分支…',
-        glyph: '⎇',
+        icon: 'branch',
         keywords: 'git branch switch checkout',
         run: () => chooseLaunch(null, activeProject || homeDir),
       },
       {
+        id: 'cmd:next-attention',
+        kind: 'command',
+        group: '工作区操作',
+        label: '跳转到下一个需关注会话',
+        shortcut: window.MotionShortcuts?.getDisplayBadge?.('nextAttention') || 'Ctrl⇧N',
+        icon: 'bell',
+        keywords: 'attention unread alert next session 需关注 待审批',
+        run: jumpToNextAttentionSession,
+      },
+      ...(closedSessionsStack.length ? [{
+        id: 'cmd:reopen-tab',
+        kind: 'command',
+        group: '工作区操作',
+        label: `撤销关闭最近标签（${closedSessionsStack.at(-1)?.title || ''}）`,
+        shortcut: window.MotionShortcuts?.getDisplayBadge?.('reopenTab') || 'Ctrl⇧Alt T',
+        icon: 'undo',
+        keywords: 'reopen undo tab closed 撤销关闭 恢复标签',
+        run: reopenLastClosedSession,
+      }] : []),
+      {
+        id: 'cmd:settings',
+        kind: 'command',
         group: '工作区操作',
         label: '打开工作台设置',
-        shortcut: 'Ctrl ,',
-        glyph: '⚙',
+        shortcut: window.MotionShortcuts?.getDisplayBadge?.('openSettings') || 'Ctrl ,',
+        icon: 'settings',
         keywords: 'settings preferences theme font',
         run: openSettingsView,
       },
       {
+        id: 'cmd:launchpad',
+        kind: 'command',
         group: '工作区操作',
         label: '打开 CLI 启动台',
-        glyph: '◈',
+        icon: 'launchpad',
         keywords: 'launchpad cli install update',
         run: () => {
           setView('launchpad');
@@ -3441,45 +3831,57 @@ const commandPalette = createCommandPalette({
         },
       },
       {
+        id: 'cmd:terminal-view',
+        kind: 'command',
         group: '工作区操作',
         label: '切换到终端工作台',
-        glyph: '›_',
+        icon: 'terminal',
         keywords: 'terminal workspace',
         run: () => setView('terminal'),
       },
       {
+        id: 'cmd:collab-view',
+        kind: 'command',
         group: '工作区操作',
         label: '打开多 CLI 协同工作区',
-        glyph: '❖',
+        icon: 'collab',
         keywords: 'collab multi cli swarm team leader worker',
         run: () => setView('collab'),
       },
       {
+        id: 'cmd:new-collab',
+        kind: 'command',
         group: '工作区操作',
         label: '新建多 CLI 协同任务…',
-        glyph: '+',
+        icon: 'plus',
         keywords: 'new collab multi cli task worktree',
         run: () => window.collabUI?.openCreateDialog(),
       },
       {
+        id: 'cmd:toggle-sidebar',
+        kind: 'command',
         group: '工作区操作',
         label: '切换侧栏显示',
         shortcut: 'Ctrl⇧B',
-        glyph: '◫',
+        icon: 'sidebar',
         keywords: 'sidebar toggle',
         run: toggleSidebar,
       },
       {
+        id: 'cmd:refresh',
+        kind: 'command',
         group: '工作区操作',
         label: '刷新项目与历史对话',
-        glyph: '↻',
+        icon: 'refresh',
         keywords: 'refresh reload history projects',
         run: refreshWorkspaceData,
       },
       {
+        id: 'cmd:notifications',
+        kind: 'command',
         group: '工作区操作',
         label: isNotificationsEnabled() ? '关闭桌面完成通知' : '开启桌面完成通知',
-        glyph: '🔔',
+        icon: isNotificationsEnabled() ? 'bellOff' : 'bell',
         keywords: 'notify notification toggle desktop alert',
         run: () => {
           const next = !isNotificationsEnabled();
@@ -3489,26 +3891,32 @@ const commandPalette = createCommandPalette({
         },
       },
       {
+        id: 'cmd:zoom-in',
+        kind: 'command',
         group: '工作区操作',
         label: '放大终端字号',
         shortcut: 'Ctrl =',
-        glyph: 'A+',
+        icon: 'zoomIn',
         keywords: 'font zoom increase larger',
         run: () => setFontSize(fontSize + 1),
       },
       {
+        id: 'cmd:zoom-out',
+        kind: 'command',
         group: '工作区操作',
         label: '缩小终端字号',
         shortcut: 'Ctrl -',
-        glyph: 'A-',
+        icon: 'zoomOut',
         keywords: 'font zoom decrease smaller',
         run: () => setFontSize(fontSize - 1),
       },
       {
+        id: 'cmd:zoom-reset',
+        kind: 'command',
         group: '工作区操作',
         label: '重置终端字号 (14px)',
         shortcut: 'Ctrl 0',
-        glyph: 'A0',
+        icon: 'type',
         keywords: 'font zoom reset default',
         run: () => setFontSize(14),
       },
@@ -3517,9 +3925,11 @@ const commandPalette = createCommandPalette({
     if (active) {
       items.push(
         {
+          id: 'term:reader',
+          kind: 'command',
           group: '当前终端',
           label: '沉浸阅读最近输出',
-          glyph: '▤',
+          icon: 'reader',
           keywords: 'reader answer markdown math 阅读 回答',
           run: () => {
             setView('terminal');
@@ -3527,10 +3937,12 @@ const commandPalette = createCommandPalette({
           },
         },
         {
+          id: 'term:search',
+          kind: 'command',
           group: '当前终端',
           label: '搜索终端内容',
           shortcut: 'Ctrl⇧F',
-          glyph: '⌕',
+          icon: 'search',
           keywords: 'search find',
           run: () => {
             setView('terminal');
@@ -3538,9 +3950,11 @@ const commandPalette = createCommandPalette({
           },
         },
         {
+          id: 'term:clear',
+          kind: 'command',
           group: '当前终端',
           label: '清空终端屏幕',
-          glyph: '⌫',
+          icon: 'clear',
           keywords: 'clear screen',
           run: () => {
             setView('terminal');
@@ -3550,9 +3964,11 @@ const commandPalette = createCommandPalette({
           },
         },
         {
+          id: 'term:rename',
+          kind: 'command',
           group: '当前终端',
           label: '重命名当前标签',
-          glyph: '✎',
+          icon: 'edit',
           keywords: 'rename tab title',
           run: () => {
             setView('terminal');
@@ -3560,19 +3976,23 @@ const commandPalette = createCommandPalette({
           },
         },
         {
+          id: 'term:close',
+          kind: 'command',
           group: '当前终端',
           label: '关闭当前会话',
           shortcut: 'Ctrl⇧W',
-          glyph: '×',
+          icon: 'close',
           keywords: 'close tab kill session',
           run: () => requestCloseSession(active),
         },
       );
       if (active.ended && (!active.operation || active.exitCode !== 0)) {
         items.push({
+          id: 'term:restart',
+          kind: 'command',
           group: '当前终端',
           label: '重启当前会话',
-          glyph: '↻',
+          icon: 'restart',
           keywords: 'restart relaunch session',
           run: () => {
             setView('terminal');
@@ -3630,6 +4050,7 @@ async function refreshWorkspaceData() {
     availableShells = Array.isArray(shellInfo.shells) ? shellInfo.shells : [];
     renderNewConvPopover();
     renderEmptyStateActions();
+    renderDefaultShellSelect?.();
   });
   const history = window.motion.history().then((historyInfo) => {
     historyConversations = Array.isArray(historyInfo.conversations) ? historyInfo.conversations : [];
@@ -3666,10 +4087,111 @@ window.addEventListener('beforeunload', () => {
   saveOpenSessionsState();
 });
 
+let draggingTabSession = null;
+
+function reorderSessionsFromDom() {
+  const list = $('session-list');
+  if (!list) return;
+  const ordered = [];
+  list.querySelectorAll(':scope > .session-tab[data-session-id]').forEach((el) => {
+    const sid = Number(el.dataset.sessionId);
+    const s = sessions.get(sid);
+    if (s && !s.disposed) ordered.push(s);
+  });
+  for (const s of sessions.values()) {
+    if (!ordered.includes(s)) ordered.push(s);
+  }
+  sessions.clear();
+  for (const s of ordered) sessions.set(s.id, s);
+  saveOpenSessionsState();
+}
+
+function bindTabDragReorder(session) {
+  const { wrapper } = session;
+  wrapper.addEventListener('dragstart', (event) => {
+    if (session.renaming) {
+      event.preventDefault();
+      return;
+    }
+    draggingTabSession = session;
+    wrapper.classList.add('is-dragging');
+    try {
+      event.dataTransfer.effectAllowed = 'move';
+      event.dataTransfer.setData('text/plain', String(session.id));
+    } catch { /* ignore */ }
+  });
+  wrapper.addEventListener('dragover', (event) => {
+    if (!draggingTabSession || draggingTabSession === session) return;
+    event.preventDefault();
+    if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
+    const rect = wrapper.getBoundingClientRect();
+    const isSidebar = tabLayoutMode === 'sidebar';
+    const before = isSidebar
+      ? (event.clientY - rect.top) < rect.height / 2
+      : (event.clientX - rect.left) < rect.width / 2;
+    wrapper.dataset.dropPos = before ? 'before' : 'after';
+  });
+  wrapper.addEventListener('dragleave', () => {
+    delete wrapper.dataset.dropPos;
+  });
+  wrapper.addEventListener('drop', (event) => {
+    if (!draggingTabSession || draggingTabSession === session) return;
+    event.preventDefault();
+    const pos = wrapper.dataset.dropPos || 'before';
+    delete wrapper.dataset.dropPos;
+    const parent = wrapper.parentElement;
+    if (!parent) return;
+    if (pos === 'after') parent.insertBefore(draggingTabSession.wrapper, wrapper.nextSibling);
+    else parent.insertBefore(draggingTabSession.wrapper, wrapper);
+    reorderSessionsFromDom();
+    syncTabStripOverflow();
+  });
+  wrapper.addEventListener('dragend', () => {
+    draggingTabSession = null;
+    wrapper.classList.remove('is-dragging');
+    document.querySelectorAll('.session-tab[data-drop-pos]').forEach((el) => delete el.dataset.dropPos);
+  });
+}
+
+function syncTabStripOverflow() {
+  const strip = $('topbar-tab-strip');
+  const list = $('session-list');
+  if (!strip || !list) return;
+  if (tabLayoutMode === 'sidebar') {
+    strip.dataset.overflowLeft = 'false';
+    strip.dataset.overflowRight = 'false';
+    return;
+  }
+  const maxScroll = Math.max(0, list.scrollWidth - list.clientWidth);
+  strip.dataset.overflowLeft = String(list.scrollLeft > 4);
+  strip.dataset.overflowRight = String(maxScroll - list.scrollLeft > 4);
+}
+
+function initTabStripOverflow() {
+  const list = $('session-list');
+  if (!list) return;
+  list.addEventListener('wheel', (event) => {
+    if (tabLayoutMode === 'sidebar') return;
+    if (list.scrollWidth <= list.clientWidth) return;
+    if (Math.abs(event.deltaY) > Math.abs(event.deltaX)) {
+      event.preventDefault();
+      list.scrollLeft += event.deltaY;
+      syncTabStripOverflow();
+    }
+  }, { passive: false });
+  list.addEventListener('scroll', syncTabStripOverflow, { passive: true });
+  if (typeof ResizeObserver === 'function') {
+    const ro = new ResizeObserver(syncTabStripOverflow);
+    ro.observe(list);
+  }
+  syncTabStripOverflow();
+}
+
 /* Global Keyboard Shortcuts */
 document.addEventListener('keydown', (event) => {
   if (event.isComposing || event.keyCode === 229) return;
   if (document.querySelector('.work-dialog[open]')) return;
+  if (typeof recordingShortcutId !== 'undefined' && recordingShortcutId) return;
 
   const key = event.key.toLowerCase();
   const inXterm = Boolean(event.target?.classList?.contains('xterm-helper-textarea'));
@@ -3681,72 +4203,119 @@ document.addEventListener('keydown', (event) => {
     return;
   }
 
-  if (event.ctrlKey && !event.altKey) {
-    // Command Palette: Ctrl+Shift+K / Ctrl+Shift+P everywhere, or plain Ctrl+K outside xterm/inputs
-    if ((event.shiftKey && (key === 'k' || key === 'p'))
-      || (!event.shiftKey && key === 'k' && !inXterm && !inTextInput)) {
-      event.preventDefault();
-      if (commandPalette.isOpen()) commandPalette.close();
-      else commandPalette.open();
-      return;
-    }
-
-    if (commandPalette.isOpen()) return;
-
-    // Sidebar toggle: Ctrl+Shift+B everywhere, or plain Ctrl+B outside xterm/inputs
-    if ((event.shiftKey && key === 'b') || (!event.shiftKey && key === 'b' && !inXterm && !inTextInput)) {
-      event.preventDefault();
-      toggleSidebar();
-      return;
-    }
-
-    if (inTextInput) return;
-
-    // Settings: Ctrl+,
-    if (!event.shiftKey && key === ',') {
-      event.preventDefault();
-      openSettingsView();
-      return;
-    }
-
-    // Zoom: works across all views
-    if (key === '=' || key === '+') {
-      event.preventDefault();
-      setFontSize(fontSize + 1);
-      return;
-    }
-    if (key === '-') {
-      event.preventDefault();
-      setFontSize(fontSize - 1);
-      return;
-    }
-    if (key === '0') {
-      event.preventDefault();
-      setFontSize(14);
-      return;
-    }
-
-    // Terminal-safe Ctrl+Shift shortcuts (never conflict with raw Ctrl+W/F/T inside PTY)
-    if (event.shiftKey && key === 'f') {
-      if (active) {
+  // Esc returns from Settings / Launchpad back to Terminal view when no popover/input blocks it
+  if (event.key === 'Escape' && !event.ctrlKey && !event.altKey && !event.shiftKey && !commandPalette.isOpen()) {
+    if ((currentViewName === 'settings' || currentViewName === 'launchpad') && !inTextInput) {
+      if (!document.querySelector('[popover]:popover-open')) {
         event.preventDefault();
         setView('terminal');
-        terminalSearch.open();
+        return;
       }
-      return;
     }
-    if (event.shiftKey && key === 't') {
-      event.preventDefault();
-      openDefaultShell();
-      return;
-    }
-    if (event.shiftKey && key === 'w' && active) {
-      event.preventDefault();
-      requestCloseSession(active);
-      return;
-    }
+  }
 
-    // Tab navigation: works across views
+  const MS = window.MotionShortcuts;
+  const match = (id) => Boolean(MS?.matchesEvent?.(id, event));
+
+  // Command Palette: customizable binding, plus Ctrl+Shift+P fallback & Ctrl+K outside xterm/inputs
+  if (match('palette')
+    || (event.ctrlKey && event.shiftKey && !event.altKey && key === 'p')
+    || (event.ctrlKey && !event.shiftKey && !event.altKey && key === 'k' && !inXterm && !inTextInput)) {
+    event.preventDefault();
+    if (commandPalette.isOpen()) commandPalette.close();
+    else commandPalette.open();
+    return;
+  }
+
+  if (commandPalette.isOpen()) return;
+
+  // Sidebar toggle
+  if (match('toggleSidebar') || (event.ctrlKey && !event.shiftKey && !event.altKey && key === 'b' && !inXterm && !inTextInput)) {
+    event.preventDefault();
+    toggleSidebar();
+    return;
+  }
+
+  if (inTextInput) return;
+
+  if (match('openSettings')) {
+    event.preventDefault();
+    if (currentViewName === 'settings') setView('terminal');
+    else openSettingsView();
+    return;
+  }
+  if (match('viewTerminal')) {
+    event.preventDefault();
+    setView('terminal');
+    return;
+  }
+  if (match('viewCollab')) {
+    event.preventDefault();
+    setView('collab');
+    return;
+  }
+  if (match('viewLaunchpad')) {
+    event.preventDefault();
+    setView('launchpad');
+    refreshCatalog();
+    return;
+  }
+  if (match('zoomIn')) {
+    event.preventDefault();
+    setFontSize(fontSize + 1);
+    return;
+  }
+  if (match('zoomOut')) {
+    event.preventDefault();
+    setFontSize(fontSize - 1);
+    return;
+  }
+  if (match('zoomReset')) {
+    event.preventDefault();
+    setFontSize(14);
+    return;
+  }
+  if (match('searchTerminal')) {
+    if (active) {
+      event.preventDefault();
+      setView('terminal');
+      terminalSearch.open();
+    }
+    return;
+  }
+  if (match('readLatest')) {
+    if (active) {
+      event.preventDefault();
+      setView('terminal');
+      const sel = active.terminal.getSelection();
+      if (sel) showReader(active, sel);
+      else openLatestReader(active);
+    }
+    return;
+  }
+  if (match('reopenTab')) {
+    event.preventDefault();
+    reopenLastClosedSession();
+    return;
+  }
+  if (match('newTab')) {
+    event.preventDefault();
+    openDefaultShell();
+    return;
+  }
+  if (match('closeTab') && active) {
+    event.preventDefault();
+    requestCloseSession(active);
+    return;
+  }
+  if (match('nextAttention')) {
+    event.preventDefault();
+    jumpToNextAttentionSession();
+    return;
+  }
+
+  // Standard tab navigation: Ctrl+Tab / Ctrl+PageUp/Down / Ctrl+1..9
+  if (event.ctrlKey && !event.altKey) {
     if ((key === 'tab' || key === 'pageup' || key === 'pagedown') && sessions.size > 1) {
       event.preventDefault();
       const list = Array.from(sessions.values());
@@ -3772,6 +4341,26 @@ document.addEventListener('keydown', (event) => {
 
 /* Event Bindings */
 $('toggle-sidebar').addEventListener('click', toggleSidebar);
+$('attention-jump-btn')?.addEventListener('click', jumpToNextAttentionSession);
+$('new-conv-btn')?.addEventListener('click', (event) => {
+  if (event.shiftKey) {
+    event.preventDefault();
+    event.stopPropagation();
+    closePopover('new-conv-popover');
+    openDefaultShell();
+  }
+});
+$('new-conv-btn')?.addEventListener('auxclick', (event) => {
+  if (event.button === 1) {
+    event.preventDefault();
+    closePopover('new-conv-popover');
+    openDefaultShell();
+  }
+});
+$('sidebar-tabs-body')?.addEventListener('dblclick', (event) => {
+  if (event.target.closest('.session-tab, button, input')) return;
+  openDefaultShell();
+});
 $('read-answer-btn')?.addEventListener('click', () => {
   if (!active) return;
   if (window.AnswerReaderController?.isOpen?.()) {
@@ -3882,13 +4471,19 @@ async function hydrateAppInfo() {
 initWorkspaceUI();
 initSettingsNavigation();
 initSidebarResizer();
+initTabStripOverflow();
 applyTabLayoutMode(tabLayoutMode, { persist: false });
 syncSidebarState();
 applyAppearance();
+syncShortcutTooltips();
 initGlassSheen();
 initSlidingIndicators();
 updateSessionBadge();
+updateAttentionIndicator();
 hydrateAppInfo();
+window.MotionSettings?.hydrateFromDisk?.().then((changed) => {
+  if (changed) applySettingsSnapshotToRuntime();
+});
 window.collabUI?.init({
   getCatalog: () => catalog,
   getActiveProject: () => activeProject,

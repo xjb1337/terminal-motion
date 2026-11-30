@@ -5271,3 +5271,486 @@ dialog::backdrop {
   padding-top: 6px;
   border-top: 1px solid var(--hairline-soft);
 }
+
+
+/* ==========================================================================
+   v0.6 Unified Icon System, Brand Badges, Settings Center & UX Refinements
+   ========================================================================== */
+[data-ui-icon],
+[data-app-logo] {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  line-height: 0;
+}
+.ui-icon {
+  display: block;
+  flex-shrink: 0;
+}
+
+/* Unified AI CLI & Shell Brand Badges */
+.brand-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: var(--brand-color, var(--ink-secondary));
+  line-height: 0;
+}
+.brand-icon .brand-svg {
+  display: block;
+  flex-shrink: 0;
+}
+.brand-icon--pill {
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--brand-color, var(--accent)) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--brand-color, var(--accent)) 22%, transparent);
+}
+.brand-icon--tile {
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--brand-color, var(--accent)) 15%, var(--surface-2));
+  border: 1px solid color-mix(in srgb, var(--brand-color, var(--accent)) 26%, transparent);
+}
+.brand-icon.conv-glyph {
+  width: 16px;
+  height: 16px;
+  background: transparent;
+  border: 0;
+}
+.brand-icon.cli-glyph-lg {
+  width: 38px;
+  height: 38px;
+  border-radius: 10px;
+}
+.brand-icon.lazy-session-mark {
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+}
+.brand-icon.collab-member-mark {
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+}
+.quick-glyph.is-ui-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+  color: var(--item-color, var(--ink-secondary));
+  background: color-mix(in srgb, var(--surface-3) 64%, transparent);
+}
+.shell-shortcut-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+/* Menu & Settings Navigation Leading Icons */
+.menu-item-icon,
+.nav-item-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--ink-subtle);
+  flex-shrink: 0;
+  transition: color 140ms ease;
+}
+.popover-item:hover:not(:disabled) .menu-item-icon,
+.settings-nav-item:hover .nav-item-icon,
+.settings-nav-item[aria-selected='true'] .nav-item-icon {
+  color: var(--ink);
+}
+.settings-nav-item[aria-selected='true'] .nav-item-icon {
+  color: var(--accent);
+}
+.settings-nav-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* Settings Global Search */
+.settings-search-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  margin-bottom: 10px;
+}
+.settings-search-icon {
+  position: absolute;
+  left: 9px;
+  color: var(--ink-tertiary);
+  pointer-events: none;
+}
+.settings-search {
+  width: 100%;
+  height: 30px;
+  padding: 0 10px 0 28px;
+  border-radius: 8px;
+  border: 1px solid var(--hairline-soft);
+  background: color-mix(in srgb, var(--surface-2) 72%, transparent);
+  color: var(--ink);
+  font-size: 12.5px;
+  outline: none;
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+.settings-search:focus {
+  border-color: color-mix(in srgb, var(--accent) 60%, transparent);
+  background: var(--surface-2);
+}
+
+/* Settings Action Row & About Hero */
+.settings-group-head-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.settings-action-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.settings-action-row .button,
+#about-open-data-dir,
+#settings-reset-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.danger-text {
+  color: var(--danger);
+}
+.danger-text:hover {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.about-hero {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--hairline-soft);
+}
+.about-logo-slot {
+  width: 48px;
+  height: 48px;
+  border-radius: 13px;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.24);
+}
+.about-hero-info {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.about-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.about-brand-name {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+/* AI CLI Centralized Preferences */
+.cli-prefs-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.cli-pref-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 9px;
+  border: 1px solid var(--hairline-soft);
+  background: color-mix(in srgb, var(--surface-2) 55%, transparent);
+}
+.cli-pref-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.cli-pref-identity {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--ink);
+}
+.cli-pref-tag {
+  font-size: 11px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  color: var(--ink-tertiary);
+  background: var(--surface-3);
+}
+.cli-pref-fields {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.cli-pref-field {
+  flex: 1 1 150px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+.cli-pref-field.is-narrow {
+  flex: 0 1 110px;
+}
+.cli-pref-field.is-wide {
+  flex: 1.3 1 180px;
+}
+.cli-pref-label {
+  font-size: 11px;
+  color: var(--ink-subtle);
+}
+.cli-pref-field .settings-input.compact,
+.cli-pref-field select {
+  height: 28px;
+  font-size: 12px;
+  padding: 0 8px;
+  width: 100%;
+}
+
+/* Customizable Shortcuts Panel */
+.shortcuts-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.shortcuts-group-title {
+  margin: 8px 0 2px 2px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ink-subtle);
+}
+.shortcuts-group-title:first-child {
+  margin-top: 0;
+}
+.shortcuts-feedback {
+  margin: 0;
+  padding: 7px 11px;
+  border-radius: 8px;
+  font-size: 12px;
+  border: 1px solid var(--hairline-soft);
+  background: var(--surface-2);
+  color: var(--ink-secondary);
+}
+.shortcuts-feedback[data-tone='error'] {
+  color: var(--danger);
+  border-color: color-mix(in srgb, var(--danger) 42%, transparent);
+  background: var(--danger-soft);
+}
+.shortcuts-feedback[data-tone='success'] {
+  color: var(--success);
+  border-color: color-mix(in srgb, var(--success) 38%, transparent);
+  background: var(--success-soft);
+}
+.shortcuts-feedback[data-tone='info'] {
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 36%, transparent);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+}
+.shortcut-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.shortcut-record-btn {
+  min-width: 96px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 7px;
+  border: 1px solid var(--hairline);
+  background: color-mix(in srgb, var(--surface-2) 82%, transparent);
+  color: var(--ink);
+  font-size: 12px;
+  cursor: pointer;
+  transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease, box-shadow 140ms ease;
+}
+.shortcut-record-btn:hover {
+  border-color: var(--hairline-strong);
+  background: var(--surface-hover);
+}
+.shortcut-record-btn[data-customized='true'] {
+  border-color: color-mix(in srgb, var(--accent) 48%, transparent);
+  color: var(--accent);
+}
+.shortcut-record-btn[data-recording='true'] {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 18%, var(--surface-2));
+  color: var(--ink);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 26%, transparent);
+}
+
+/* Attention Jump Pill in Topbar */
+.attention-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--accent) 44%, transparent);
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--accent);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 140ms ease, transform 140ms ease;
+}
+.attention-pill[hidden] {
+  display: none;
+}
+.attention-pill:hover {
+  background: color-mix(in srgb, var(--accent) 24%, transparent);
+}
+.attention-pill-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 8px var(--accent);
+}
+
+/* Tab Drag Reorder & Topbar Overflow Fade */
+.session-tab.is-dragging {
+  opacity: 0.42;
+}
+.session-tab[data-drop-pos='before'] {
+  box-shadow: inset 2.5px 0 0 var(--accent);
+}
+.session-tab[data-drop-pos='after'] {
+  box-shadow: inset -2.5px 0 0 var(--accent);
+}
+[data-tab-layout='sidebar'] .session-tab[data-drop-pos='before'] {
+  box-shadow: inset 0 2.5px 0 var(--accent);
+}
+[data-tab-layout='sidebar'] .session-tab[data-drop-pos='after'] {
+  box-shadow: inset 0 -2.5px 0 var(--accent);
+}
+
+#topbar-tab-strip {
+  position: relative;
+}
+#topbar-tab-strip[data-overflow-left='true'] #session-list {
+  mask-image: linear-gradient(90deg, transparent 0, #000 18px, #000 100%);
+  -webkit-mask-image: linear-gradient(90deg, transparent 0, #000 18px, #000 100%);
+}
+#topbar-tab-strip[data-overflow-right='true'] #session-list {
+  mask-image: linear-gradient(90deg, #000 0, #000 calc(100% - 18px), transparent 100%);
+  -webkit-mask-image: linear-gradient(90deg, #000 0, #000 calc(100% - 18px), transparent 100%);
+}
+#topbar-tab-strip[data-overflow-left='true'][data-overflow-right='true'] #session-list {
+  mask-image: linear-gradient(90deg, transparent 0, #000 18px, #000 calc(100% - 18px), transparent 100%);
+  -webkit-mask-image: linear-gradient(90deg, transparent 0, #000 18px, #000 calc(100% - 18px), transparent 100%);
+}
+
+/* Floating Scroll-to-Bottom Pill */
+.scroll-bottom-pill {
+  position: absolute;
+  right: 18px;
+  bottom: 16px;
+  z-index: 9;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 999px;
+  border: 1px solid var(--hairline-strong);
+  background: var(--surface-2);
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  box-shadow: var(--shadow-popover);
+  transition: transform 140ms ease, background-color 140ms ease, border-color 140ms ease;
+}
+.scroll-bottom-pill[hidden] {
+  display: none;
+}
+:root:not([data-material='solid']) .scroll-bottom-pill {
+  background: var(--glass-bg-elevated);
+  backdrop-filter: blur(14px);
+}
+.scroll-bottom-pill:hover {
+  transform: translateY(-1px);
+  border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+}
+.scroll-bottom-pill[data-has-new='true'] {
+  border-color: color-mix(in srgb, var(--accent) 62%, transparent);
+  color: var(--accent);
+}
+
+/* Floating Selection Action Bar */
+.selection-tools {
+  padding: 4px;
+  gap: 3px;
+  border-radius: 9px;
+}
+.selection-tools:popover-open {
+  display: inline-flex;
+  align-items: center;
+}
+.selection-tools .button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  font-size: 11.5px;
+}
+
+/* Undoable Toast Action Button */
+.toast-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.toast-msg {
+  min-width: 0;
+}
+.toast-action-btn {
+  flex-shrink: 0;
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--accent);
+  border-radius: 6px;
+  padding: 2px 8px;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 120ms ease;
+}
+.toast-action-btn:hover {
+  background: color-mix(in srgb, var(--accent) 26%, transparent);
+}
+
+/* Command Palette Match Highlight */
+.palette-match {
+  background: color-mix(in srgb, var(--accent) 24%, transparent);
+  color: var(--ink);
+  border-radius: 3px;
+  padding: 0 1px;
+  font-weight: 600;
+}

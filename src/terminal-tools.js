@@ -93,7 +93,8 @@ function showFontPreview() {
   if (!fontPreview) {
     if (font) {
       font.onchange = () => {
-        localStorage.setItem('motion-terminal-font', font.value);
+        if (window.MotionSettings) window.MotionSettings.set({ terminalFont: font.value });
+        else localStorage.setItem('motion-terminal-font', font.value);
         applyAppearance();
       };
     }
@@ -103,7 +104,8 @@ function showFontPreview() {
         clearTimeout(customTimer);
         customTimer = null;
         const cleaned = sanitizeFontName(customInput.value);
-        localStorage.setItem('motion-custom-font', cleaned);
+        if (window.MotionSettings) window.MotionSettings.set({ customFont: cleaned });
+        else localStorage.setItem('motion-custom-font', cleaned);
         applyAppearance();
       };
       customInput.addEventListener('input', () => {
@@ -421,7 +423,8 @@ function pasteText(session, raw) {
   if (!text) return;
   const bracketed = Boolean(session.terminal.modes.bracketedPasteMode);
   const directLimit = 60000;
-  if ((!text.includes('\n') || bracketed) && text.length <= directLimit) {
+  const confirmMultiline = window.MotionSettings ? window.MotionSettings.get('confirmMultilinePaste') !== false : true;
+  if ((!text.includes('\n') || bracketed || !confirmMultiline) && text.length <= directLimit) {
     session.terminal.paste(text);
     return;
   }
@@ -572,6 +575,22 @@ function ensureContextMenuBound() {
       session.terminal.clear();
       terminalSearch.refresh({ scroll: false });
       session.terminal.focus();
+    } else if (action === 'open-explorer') {
+      if (session.cwd) {
+        const res = await window.motion?.openDirInExplorer?.(session.cwd);
+        if (res && !res.ok) showMotionToast?.(res.error || '打开目录失败', { tone: 'error' });
+      }
+      session.terminal.focus();
+    } else if (action === 'copy-cwd') {
+      if (session.cwd) {
+        try {
+          await navigator.clipboard.writeText(session.cwd);
+          showMotionToast?.('已复制当前目录', { tone: 'success' });
+        } catch {
+          showMotionToast?.('复制目录失败', { tone: 'error' });
+        }
+      }
+      session.terminal.focus();
     } else if (action === 'new-tab') {
       openDefaultShell(session.cwd);
     }
@@ -579,6 +598,7 @@ function ensureContextMenuBound() {
 }
 
 function openTerminalContextMenu(session, event, selection) {
+  hideSelectionFloatingBar();
   const menu = $('terminal-context-menu');
   if (menu) {
     ensureContextMenuBound();
@@ -590,6 +610,8 @@ function openTerminalContextMenu(session, event, selection) {
     setDisabled('copy', !selection);
     setDisabled('read', !selection);
     setDisabled('paste', session.ended);
+    setDisabled('open-explorer', !session.cwd);
+    setDisabled('copy-cwd', !session.cwd);
     setDisabled('new-tab', sessions.size >= maxSessions);
 
     menu.showPopover();
@@ -1321,6 +1343,121 @@ const bindTerminalLinks = (() => {
   return bind;
 })();
 
+let selectionBarBound = false;
+let selectionBarState = null;
+
+function hideSelectionFloatingBar() {
+  selectionBarState = null;
+  const bar = $('selection-tools');
+  if (!bar) return;
+  try {
+    if (bar.matches(':popover-open')) bar.hidePopover();
+  } catch { /* ignore */ }
+}
+
+function ensureSelectionBarBound() {
+  const bar = $('selection-tools');
+  if (!bar || selectionBarBound) return;
+  selectionBarBound = true;
+  $('selection-copy')?.addEventListener('click', async () => {
+    const st = selectionBarState;
+    hideSelectionFloatingBar();
+    if (!st?.text) return;
+    try {
+      await navigator.clipboard.writeText(st.text);
+      showMotionToast?.('已复制选中内容', { tone: 'success', duration: 1500 });
+    } catch {
+      showMotionToast?.('复制失败', { tone: 'error' });
+    }
+    st.session?.terminal?.focus();
+  });
+  $('selection-read')?.addEventListener('click', () => {
+    const st = selectionBarState;
+    hideSelectionFloatingBar();
+    if (!st?.text || !st.session) return;
+    showReader(st.session, st.text);
+  });
+  $('selection-search')?.addEventListener('click', () => {
+    const st = selectionBarState;
+    hideSelectionFloatingBar();
+    if (!st?.text) return;
+    const firstLine = st.text.split(/\r?\n/)[0].trim().slice(0, 80);
+    if (!firstLine) return;
+    terminalSearch.open();
+    const input = $('search-input');
+    if (input) {
+      input.value = firstLine;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+  });
+  document.addEventListener('keydown', () => {
+    if (selectionBarState) hideSelectionFloatingBar();
+  }, true);
+  document.addEventListener('pointerdown', (ev) => {
+    if (selectionBarState && !bar.contains(ev.target)) {
+      hideSelectionFloatingBar();
+    }
+  }, true);
+}
+
+function showSelectionFloatingBar(session, text, clientX, clientY) {
+  const bar = $('selection-tools');
+  if (!bar || !text || text.trim().length < 2) {
+    hideSelectionFloatingBar();
+    return;
+  }
+  ensureSelectionBarBound();
+  selectionBarState = { session, text };
+  try {
+    if (!bar.matches(':popover-open')) bar.showPopover();
+  } catch { return; }
+  const width = bar.offsetWidth || 168;
+  const height = bar.offsetHeight || 30;
+  const left = Math.max(10, Math.min(clientX - width / 2, innerWidth - width - 10));
+  const preferredTop = clientY - height - 12;
+  const top = preferredTop >= 48 ? preferredTop : Math.min(innerHeight - height - 10, clientY + 14);
+  bar.style.left = `${Math.round(left)}px`;
+  bar.style.top = `${Math.round(top)}px`;
+}
+
+let scrollBottomBound = false;
+
+function isSessionScrolledUp(session) {
+  if (!session || session.disposed || !session.terminal?.buffer?.active) return false;
+  const buf = session.terminal.buffer.active;
+  if (buf.type === 'alternate') return false;
+  return (buf.baseY - buf.viewportY) > 2;
+}
+
+function syncScrollBottomButton(session = active) {
+  const btn = $('scroll-bottom-btn');
+  if (!btn) return;
+  if (!scrollBottomBound) {
+    scrollBottomBound = true;
+    btn.addEventListener('click', () => {
+      if (!active || active.disposed) return;
+      active.hasUnreadBelow = false;
+      active.terminal.scrollToBottom();
+      active.terminal.focus();
+      syncScrollBottomButton(active);
+    });
+  }
+  const visible = Boolean(
+    session
+    && session === active
+    && !$('terminal')?.hidden
+    && !session.lazy
+    && isSessionScrolledUp(session),
+  );
+  btn.hidden = !visible;
+  if (visible) {
+    const hasNew = Boolean(session.hasUnreadBelow);
+    btn.dataset.hasNew = String(hasNew);
+    const label = $('scroll-bottom-label');
+    if (label) label.textContent = hasNew ? '有新输出 · 回到底部' : '回到底部';
+  }
+}
+
 function bindTerminalScrollbar(session) {
   const { pane, terminal } = session;
   const viewport = pane.querySelector('.xterm-viewport');
@@ -1333,10 +1470,24 @@ function bindTerminalScrollbar(session) {
     scrollTimer = setTimeout(() => {
       pane.classList.remove('is-scrolling');
     }, 900);
+    if (!isSessionScrolledUp(session)) {
+      session.hasUnreadBelow = false;
+    }
+    if (session === active) {
+      syncScrollBottomButton(session);
+      if (selectionBarState) hideSelectionFloatingBar();
+    }
   };
 
   viewport?.addEventListener('scroll', revealScrolling, { passive: true });
   terminal.onScroll(revealScrolling);
+  terminal.onWriteParsed(() => {
+    if (session.disposed) return;
+    if (isSessionScrolledUp(session)) {
+      session.hasUnreadBelow = true;
+      if (session === active) syncScrollBottomButton(session);
+    }
+  });
 
   pane.addEventListener('pointermove', (event) => {
     const rect = pane.getBoundingClientRect();
@@ -1361,7 +1512,30 @@ function bindTerminalTools(session) {
         readBtn.dataset.hasSelection = String(hasSel);
         readBtn.title = hasSel ? '阅读选中内容' : '阅读最近输出或选中文本';
       }
+      if (!hasSel) hideSelectionFloatingBar();
     }
+  });
+
+  pane.addEventListener('mouseup', (event) => {
+    if (event.button !== 0 || session !== active || session.disposed) return;
+    setTimeout(() => {
+      if (session !== active || session.disposed) return;
+      const text = terminal.getSelection();
+      if (!text || text.trim().length < 2) {
+        hideSelectionFloatingBar();
+        return;
+      }
+      const copyOnSelect = window.MotionSettings?.get?.('copyOnSelect') === true;
+      const showToolbar = window.MotionSettings ? window.MotionSettings.get('selectionToolbar') !== false : true;
+      if (copyOnSelect) {
+        navigator.clipboard.writeText(text).then(() => {
+          showMotionToast?.('已自动复制选中文本', { tone: 'success', duration: 1400 });
+        }).catch(() => {});
+      }
+      if (showToolbar) {
+        showSelectionFloatingBar(session, text, event.clientX, event.clientY);
+      }
+    }, 10);
   });
   pane.addEventListener('paste', (event) => {
     event.preventDefault();

@@ -1,8 +1,36 @@
 function createCommandPalette({ dialog, input, list, closeBtn, getItems, onClose }) {
+  const MRU_STORAGE_KEY = 'motion-palette-mru';
+  const MAX_MRU = 24;
+
   let visibleItems = [];
   let selectedIndex = 0;
   let executed = false;
   let ignoreHover = false;
+
+  function loadMru() {
+    try {
+      const parsed = JSON.parse(localStorage.getItem(MRU_STORAGE_KEY) || '[]');
+      return Array.isArray(parsed) ? parsed.filter((x) => typeof x === 'string') : [];
+    } catch {
+      return [];
+    }
+  }
+
+  let mruList = loadMru();
+
+  function recordMru(item) {
+    const key = item?.id || `${item?.group || ''}:${item?.label || ''}`;
+    if (!key) return;
+    mruList = [key, ...mruList.filter((id) => id !== key)].slice(0, MAX_MRU);
+    try { localStorage.setItem(MRU_STORAGE_KEY, JSON.stringify(mruList)); } catch { /* ignore */ }
+  }
+
+  function mruBoost(item) {
+    const key = item?.id || `${item?.group || ''}:${item?.label || ''}`;
+    const idx = mruList.indexOf(key);
+    if (idx < 0) return 0;
+    return (MAX_MRU - idx) / (MAX_MRU * 10); // subtle tie-breaker & recent ranking
+  }
 
   // Fallback for browsers without native <dialog closedby="any"> light-dismiss
   if (!('closedBy' in HTMLDialogElement.prototype)) {
@@ -23,28 +51,104 @@ function createCommandPalette({ dialog, input, list, closeBtn, getItems, onClose
     ignoreHover = false;
   });
 
+  function parsePrefixedQuery(raw) {
+    const trimmed = (raw || '').trim();
+    if (trimmed.startsWith('>')) return { mode: 'command', query: trimmed.slice(1).trim() };
+    if (trimmed.startsWith('@')) return { mode: 'project', query: trimmed.slice(1).trim() };
+    if (trimmed.startsWith('#')) return { mode: 'theme', query: trimmed.slice(1).trim() };
+    return { mode: 'all', query: trimmed };
+  }
+
+  function matchesMode(item, mode) {
+    if (mode === 'all') return true;
+    const kind = item.kind || 'command';
+    if (mode === 'command') return kind === 'command' || kind === 'session';
+    if (mode === 'project') return kind === 'project';
+    if (mode === 'theme') return kind === 'theme';
+    return true;
+  }
+
   function scoreItem(item, query) {
-    if (!query) return 1;
-    const hay = `${item.label} ${item.sub || ''} ${item.keywords || ''}`.toLowerCase();
+    if (!query) return 1 + mruBoost(item);
+    const labelLower = (item.label || '').toLowerCase();
+    const hay = `${item.label || ''} ${item.sub || ''} ${item.keywords || ''}`.toLowerCase();
     const q = query.toLowerCase();
-    if (item.label.toLowerCase().startsWith(q)) return 4;
-    if (hay.includes(q)) return 3;
-    // Simple subsequence match
+    if (labelLower === q) return 6 + mruBoost(item);
+    if (labelLower.startsWith(q)) return 5 + mruBoost(item);
+    if (labelLower.includes(q)) return 4 + mruBoost(item);
+    if (hay.includes(q)) return 3 + mruBoost(item);
     let qi = 0;
     for (let i = 0; i < hay.length && qi < q.length; i++) {
       if (hay[i] === q[qi]) qi++;
     }
-    return qi === q.length ? 2 : 0;
+    return qi === q.length ? 2 + mruBoost(item) : 0;
+  }
+
+  function appendHighlightedText(container, text, query) {
+    const src = String(text || '');
+    if (!query) {
+      container.textContent = src;
+      return;
+    }
+    const lowerSrc = src.toLowerCase();
+    const lowerQ = query.toLowerCase();
+    const exactIdx = lowerSrc.indexOf(lowerQ);
+    if (exactIdx >= 0) {
+      if (exactIdx > 0) container.append(document.createTextNode(src.slice(0, exactIdx)));
+      const mark = document.createElement('mark');
+      mark.className = 'palette-match';
+      mark.textContent = src.slice(exactIdx, exactIdx + lowerQ.length);
+      container.append(mark);
+      if (exactIdx + lowerQ.length < src.length) {
+        container.append(document.createTextNode(src.slice(exactIdx + lowerQ.length)));
+      }
+      return;
+    }
+    // Highlight subsequence characters
+    let qi = 0;
+    let buf = '';
+    for (let i = 0; i < src.length; i++) {
+      if (qi < lowerQ.length && lowerSrc[i] === lowerQ[qi]) {
+        if (buf) {
+          container.append(document.createTextNode(buf));
+          buf = '';
+        }
+        const mark = document.createElement('mark');
+        mark.className = 'palette-match';
+        mark.textContent = src[i];
+        container.append(mark);
+        qi++;
+      } else {
+        buf += src[i];
+      }
+    }
+    if (buf) container.append(document.createTextNode(buf));
   }
 
   function render() {
-    const query = input.value.trim();
-    const raw = getItems(query);
-    const scored = raw
-      .map((item) => ({ item, score: scoreItem(item, query) }))
-      .filter((entry) => entry.score > 0);
-    if (query) scored.sort((a, b) => b.score - a.score);
-    visibleItems = scored.map((entry) => entry.item);
+    const { mode, query } = parsePrefixedQuery(input.value);
+    const raw = getItems(query).filter((item) => matchesMode(item, mode));
+
+    let ordered = [];
+    if (!query && mode === 'all') {
+      // Surface top 4 recently used commands when query is empty
+      const recent = [];
+      for (const mruKey of mruList) {
+        const found = raw.find((item) => (item.id || `${item.group || ''}:${item.label || ''}`) === mruKey);
+        if (found && recent.length < 4) {
+          recent.push({ ...found, group: '最近使用', _fromMru: true });
+        }
+      }
+      ordered = [...recent, ...raw];
+    } else {
+      const scored = raw
+        .map((item) => ({ item, score: scoreItem(item, query) }))
+        .filter((entry) => entry.score > 0);
+      scored.sort((a, b) => b.score - a.score);
+      ordered = scored.map((entry) => entry.item);
+    }
+
+    visibleItems = ordered;
     selectedIndex = visibleItems.length ? Math.min(Math.max(selectedIndex, 0), visibleItems.length - 1) : -1;
 
     list.replaceChildren();
@@ -76,7 +180,21 @@ function createCommandPalette({ dialog, input, list, closeBtn, getItems, onClose
 
       const main = document.createElement('span');
       main.className = 'palette-item-main';
-      if (item.glyph) {
+      if (item.brand && window.MotionIcons) {
+        main.append(window.MotionIcons.createBrandBadge(item.brand, {
+          shellId: item.shellId || '',
+          color: item.color || '',
+          size: 13,
+          variant: 'pill',
+          className: 'quick-glyph',
+        }));
+      } else if (item.icon && window.MotionIcons) {
+        const iconWrap = document.createElement('span');
+        iconWrap.className = 'quick-glyph is-ui-icon';
+        if (item.color) iconWrap.style.setProperty('--item-color', item.color);
+        iconWrap.append(window.MotionIcons.createIcon(item.icon, 13));
+        main.append(iconWrap);
+      } else if (item.glyph) {
         const glyph = document.createElement('span');
         glyph.className = 'quick-glyph';
         glyph.textContent = item.glyph;
@@ -84,14 +202,14 @@ function createCommandPalette({ dialog, input, list, closeBtn, getItems, onClose
         main.append(glyph);
       }
       const label = document.createElement('span');
-      label.textContent = item.label;
+      appendHighlightedText(label, item.label, query);
       main.append(label);
       row.append(main);
 
       if (item.sub) {
         const sub = document.createElement('span');
         sub.className = 'palette-item-sub';
-        sub.textContent = item.sub;
+        appendHighlightedText(sub, item.sub, query);
         row.append(sub);
       }
       if (item.shortcut) {
@@ -134,6 +252,7 @@ function createCommandPalette({ dialog, input, list, closeBtn, getItems, onClose
   function execute(idx) {
     const item = visibleItems[idx];
     if (!item) return;
+    recordMru(item);
     executed = true;
     dialog.close();
     item.run();

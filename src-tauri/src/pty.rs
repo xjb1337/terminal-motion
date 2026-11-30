@@ -36,6 +36,8 @@ pub struct StartRequest {
     pub rows: i64,
     pub model: Option<String>,
     pub effort: Option<String>,
+    #[serde(default)]
+    pub extra_args: Option<Vec<String>>,
     pub cli_id: Option<String>,
     pub operation: Option<String>,
     /// Handoff file from `motion_export_handoff`; only used when starting a new session.
@@ -149,6 +151,27 @@ pub struct SessionManager {
 fn model_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| Regex::new(r"^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,127}$").expect("valid model regex"))
+}
+
+pub fn validate_extra_args(raw: &[String]) -> Result<Vec<String>, String> {
+    if raw.len() > 16 {
+        return Err("额外启动参数最多支持 16 项。".to_string());
+    }
+    let mut cleaned = Vec::with_capacity(raw.len());
+    for item in raw {
+        let trimmed = item.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if trimmed.len() > 256 || trimmed.chars().any(char::is_control) {
+            return Err("额外启动参数长度超限或包含非法控制字符。".to_string());
+        }
+        if !crate::env::is_cmd_safe_arg(trimmed) {
+            return Err(format!("额外启动参数包含不安全字符：{trimmed}"));
+        }
+        cleaned.push(trimmed.to_string());
+    }
+    Ok(cleaned)
 }
 
 pub fn valid_dimensions(cols: i64, rows: i64) -> bool {
@@ -363,32 +386,53 @@ impl SessionManager {
                 req.mode.as_deref(),
                 resume_id.as_deref(),
             );
-            if req.target == "pi" || req.target == "antigravity" {
-                if let Some(model) = req.model.as_deref().filter(|s| !s.is_empty()) {
-                    if !model_re().is_match(model) {
-                        return json!({ "error": "模型 ID 格式无效。" });
-                    }
-                    cli_args.push("--model".to_string());
+            if let Some(model) = req.model.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                if !model_re().is_match(model) {
+                    return json!({ "error": "模型 ID 格式无效。" });
+                }
+                let flag = match req.target.as_str() {
+                    "pi" | "antigravity" | "claude" => Some("--model"),
+                    "codex" | "gemini" | "opencode" => Some("-m"),
+                    _ => None,
+                };
+                if let Some(flag) = flag {
+                    cli_args.push(flag.to_string());
                     cli_args.push(model.to_string());
                 }
-                if let Some(effort) = req.effort.as_deref().filter(|s| !s.is_empty()) {
-                    let levels: &[&str] = if req.target == "pi" {
-                        &["off", "minimal", "low", "medium", "high", "xhigh", "max"]
-                    } else {
-                        &["low", "medium", "high", "xhigh", "max"]
-                    };
-                    if !levels.contains(&effort) {
-                        return json!({ "error": "不支持的推理强度。" });
-                    }
-                    cli_args.push(
-                        if req.target == "pi" {
-                            "--thinking"
-                        } else {
-                            "--effort"
+            }
+            if let Some(effort) = req.effort.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                match req.target.as_str() {
+                    "pi" => {
+                        let levels = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+                        if !levels.contains(&effort) {
+                            return json!({ "error": "不支持的推理强度。" });
                         }
-                        .to_string(),
-                    );
-                    cli_args.push(effort.to_string());
+                        cli_args.push("--thinking".to_string());
+                        cli_args.push(effort.to_string());
+                    }
+                    "antigravity" => {
+                        let levels = ["low", "medium", "high", "xhigh", "max"];
+                        if !levels.contains(&effort) {
+                            return json!({ "error": "不支持的推理强度。" });
+                        }
+                        cli_args.push("--effort".to_string());
+                        cli_args.push(effort.to_string());
+                    }
+                    "codex" => {
+                        let levels = ["low", "medium", "high", "xhigh"];
+                        if !levels.contains(&effort) {
+                            return json!({ "error": "不支持的推理强度。" });
+                        }
+                        cli_args.push("-c".to_string());
+                        cli_args.push(format!("model_reasoning_effort={effort}"));
+                    }
+                    _ => {}
+                }
+            }
+            if let Some(extra) = req.extra_args.as_deref() {
+                match validate_extra_args(extra) {
+                    Ok(valid_args) => cli_args.extend(valid_args),
+                    Err(msg) => return json!({ "error": msg }),
                 }
             }
 

@@ -22,7 +22,7 @@ use env::{
 };
 use history::{read_git_branch, scan_all_history, HistoryResponse};
 use pty::{SessionManager, StartRequest};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 #[cfg(windows)]
@@ -36,8 +36,8 @@ use tauri::window::Color;
 use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, State, Theme, UserAttentionType, WindowEvent};
 use tauri_plugin_dialog::DialogExt;
 use window_state::{
-    apply_windows_backdrop, apply_windows_styling, apply_windows_theme, read_window_state,
-    save_window_state, valid_window_coord, WindowState,
+    app_data_dir, apply_windows_backdrop, apply_windows_styling, apply_windows_theme,
+    read_window_state, save_window_state, settings_file_path, valid_window_coord, WindowState,
 };
 use workspace::{branches, create_project, release_versions, switch_branch, CreateProjectArgs};
 
@@ -1007,6 +1007,202 @@ async fn motion_open_target(
     Ok(json!({ "ok": false, "error": "路径不存在" }))
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct EditorInfo {
+    id: String,
+    name: String,
+    command: String,
+    path: String,
+}
+
+const KNOWN_EDITORS: &[(&str, &str, &str)] = &[
+    ("cursor", "Cursor", "cursor"),
+    ("code", "VS Code", "code"),
+    ("windsurf", "Windsurf", "windsurf"),
+    ("antigravity", "Antigravity", "antigravity"),
+    ("trae", "Trae", "trae"),
+];
+
+fn detect_editors(env: &HashMap<String, String>) -> Vec<EditorInfo> {
+    let mut found = Vec::new();
+    for &(id, name, cmd) in KNOWN_EDITORS {
+        if let Some(path) = find_cli(cmd, env) {
+            found.push(EditorInfo {
+                id: id.to_string(),
+                name: name.to_string(),
+                command: cmd.to_string(),
+                path,
+            });
+        }
+    }
+    found
+}
+
+fn open_dir_in_editor_exe(
+    editor_path: &str,
+    dir_path: &str,
+    env: &HashMap<String, String>,
+) -> Result<(), String> {
+    let is_exe = editor_path.to_ascii_lowercase().ends_with(".exe");
+    if is_batch_file(editor_path) && !is_cmd_safe_arg(dir_path) {
+        return Err("目录路径包含 cmd 特殊字符，无法通过批处理启动编辑器".to_string());
+    }
+    let mut cmd = if is_exe {
+        let mut c = std::process::Command::new(editor_path);
+        c.arg(dir_path);
+        c
+    } else {
+        let script = format!("& {} {}", quote_ps(editor_path), quote_ps(dir_path));
+        let mut c = std::process::Command::new(powershell_exe());
+        c.args([
+            "-NoLogo",
+            "-NoProfile",
+            "-NonInteractive",
+            "-EncodedCommand",
+            &encode_ps_command(&script),
+        ]);
+        c
+    };
+
+    cmd.env_clear()
+        .envs(env)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+
+    cmd.spawn()
+        .map(|_| ())
+        .map_err(|_| "无法启动编辑器".to_string())
+}
+
+#[tauri::command]
+async fn motion_read_settings() -> Result<Value, String> {
+    tokio::task::spawn_blocking(|| {
+        let path = settings_file_path();
+        let Ok(raw) = std::fs::read_to_string(&path) else {
+            return Ok(Value::Null);
+        };
+        let cleaned = raw.strip_prefix('\u{feff}').unwrap_or(&raw);
+        match serde_json::from_str::<Value>(cleaned) {
+            Ok(v) if v.is_object() => Ok(v),
+            _ => Ok(Value::Null),
+        }
+    })
+    .await
+    .map_err(|_| "读取配置文件失败".to_string())?
+}
+
+#[tauri::command]
+async fn motion_write_settings(data: Value) -> Result<Value, String> {
+    if !data.is_object() {
+        return Ok(json!({ "ok": false, "error": "配置格式无效" }));
+    }
+    let serialized = serde_json::to_string_pretty(&data)
+        .map_err(|_| "配置序列化失败".to_string())?;
+    if serialized.len() > 512 * 1024 {
+        return Ok(json!({ "ok": false, "error": "配置文件超出大小上限" }));
+    }
+    tokio::task::spawn_blocking(move || {
+        let path = settings_file_path();
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let tmp = path.with_extension("json.tmp");
+        std::fs::write(&tmp, serialized.as_bytes())
+            .map_err(|e| format!("写入配置失败：{e}"))?;
+        if std::fs::rename(&tmp, &path).is_err() {
+            std::fs::write(&path, serialized.as_bytes())
+                .map_err(|e| format!("保存配置失败：{e}"))?;
+            let _ = std::fs::remove_file(&tmp);
+        }
+        Ok(json!({ "ok": true, "path": path.to_string_lossy() }))
+    })
+    .await
+    .map_err(|_| "保存配置失败".to_string())?
+}
+
+#[tauri::command]
+async fn motion_open_data_dir() -> Result<Value, String> {
+    tokio::task::spawn_blocking(|| {
+        let dir = app_data_dir();
+        let _ = std::fs::create_dir_all(&dir);
+        match open_in_explorer(&dir) {
+            Ok(()) => Ok(json!({ "ok": true, "path": dir.to_string_lossy() })),
+            Err(error) => Ok(json!({ "ok": false, "error": error })),
+        }
+    })
+    .await
+    .map_err(|_| "打开数据目录失败".to_string())?
+}
+
+#[tauri::command]
+async fn motion_editors(state: State<'_, AppState>) -> Result<Value, String> {
+    let env = state.env_cache.terminal_environment(false).await;
+    let editors = tokio::task::spawn_blocking(move || detect_editors(&env))
+        .await
+        .map_err(|_| "检测编辑器失败".to_string())?;
+    Ok(json!({ "editors": editors }))
+}
+
+#[tauri::command]
+async fn motion_open_dir_in_explorer(path: String) -> Result<Value, String> {
+    let trimmed = path.trim().to_string();
+    if trimmed.is_empty() || trimmed.len() > 4096 || trimmed.chars().any(char::is_control) {
+        return Ok(json!({ "ok": false, "error": "目录路径无效" }));
+    }
+    tokio::task::spawn_blocking(move || {
+        let p = PathBuf::from(&trimmed);
+        if !p.is_dir() {
+            return Ok(json!({ "ok": false, "error": "目录不存在" }));
+        }
+        match open_in_explorer(&p) {
+            Ok(()) => Ok(json!({ "ok": true })),
+            Err(error) => Ok(json!({ "ok": false, "error": error })),
+        }
+    })
+    .await
+    .map_err(|_| "打开资源管理器失败".to_string())?
+}
+
+#[tauri::command]
+async fn motion_open_dir_in_editor(
+    state: State<'_, AppState>,
+    path: String,
+    editor_id: Option<String>,
+) -> Result<Value, String> {
+    let trimmed = path.trim().to_string();
+    if trimmed.is_empty() || trimmed.len() > 4096 || trimmed.chars().any(char::is_control) {
+        return Ok(json!({ "ok": false, "error": "目录路径无效" }));
+    }
+    let env = state.env_cache.terminal_environment(false).await;
+    tokio::task::spawn_blocking(move || {
+        let p = PathBuf::from(&trimmed);
+        if !p.is_dir() {
+            return Ok(json!({ "ok": false, "error": "目录不存在" }));
+        }
+        let editors = detect_editors(&env);
+        let chosen = editor_id
+            .as_deref()
+            .filter(|id| !id.is_empty() && *id != "auto")
+            .and_then(|id| editors.iter().find(|e| e.id == id))
+            .or_else(|| editors.first());
+        let Some(editor) = chosen else {
+            return Ok(json!({ "ok": false, "error": "未检测到已支持的外部编辑器（Cursor / VS Code / Windsurf / Antigravity / Trae）" }));
+        };
+        let norm = normalize_local_path(p);
+        let dir_str = norm.to_string_lossy().into_owned();
+        match open_dir_in_editor_exe(&editor.path, &dir_str, &env) {
+            Ok(()) => Ok(json!({ "ok": true, "editor": editor.name })),
+            Err(error) => Ok(json!({ "ok": false, "error": error })),
+        }
+    })
+    .await
+    .map_err(|_| "启动编辑器失败".to_string())?
+}
+
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -1138,6 +1334,12 @@ pub fn run() {
             motion_notify,
             motion_set_theme,
             motion_open_target,
+            motion_read_settings,
+            motion_write_settings,
+            motion_open_data_dir,
+            motion_editors,
+            motion_open_dir_in_explorer,
+            motion_open_dir_in_editor,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Terminal Motion");
@@ -1183,5 +1385,49 @@ mod tests {
         assert_eq!(resolved, base.join("sub/file.rs"));
         assert!(resolve_target_path("   ", Some(&base_str)).is_none());
         assert!(resolve_target_path("bad\x00path", Some(&base_str)).is_none());
+    }
+
+    #[test]
+    fn extra_args_rejects_metacharacters_and_controls() {
+        let ok = pty::validate_extra_args(&[
+            "--verbose".to_string(),
+            "--max-turns".to_string(),
+            "10".to_string(),
+        ])
+        .unwrap();
+        assert_eq!(ok, vec!["--verbose", "--max-turns", "10"]);
+        assert!(pty::validate_extra_args(&["foo&bar".to_string()]).is_err());
+        assert!(pty::validate_extra_args(&["foo|bar".to_string()]).is_err());
+        assert!(pty::validate_extra_args(&["bad\narg".to_string()]).is_err());
+        assert!(pty::validate_extra_args(&vec!["--a".to_string(); 17]).is_err());
+    }
+
+    #[test]
+    fn resources_discovers_claude_and_codex_project_files() {
+        let root = std::env::temp_dir().join(format!("tm-res-ext-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(root.join(".git")).unwrap();
+        std::fs::create_dir_all(root.join(".claude").join("skills").join("review")).unwrap();
+        std::fs::write(
+            root.join(".claude").join("skills").join("review").join("SKILL.md"),
+            "# Review",
+        )
+        .unwrap();
+        std::fs::write(root.join("CLAUDE.md"), "# Rules").unwrap();
+        std::fs::write(
+            root.join(".mcp.json"),
+            r#"{"mcpServers":{"context7":{}}}"#,
+        )
+        .unwrap();
+        std::fs::write(root.join("AGENTS.md"), "# Agents").unwrap();
+
+        let claude = resources::project_resources(root.to_str().unwrap(), "claude").unwrap();
+        assert_eq!(claude.groups.get("Skills").unwrap().as_array().unwrap().len(), 1);
+        assert!(claude.groups.get("Commands & Rules").unwrap().as_array().unwrap().iter().any(|v| v == "CLAUDE.md"));
+        assert_eq!(claude.groups.get("MCP").unwrap().as_array().unwrap().len(), 1);
+
+        let codex = resources::project_resources(root.to_str().unwrap(), "codex").unwrap();
+        assert!(codex.groups.get("Instructions & Config").unwrap().as_array().unwrap().iter().any(|v| v == "AGENTS.md"));
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
