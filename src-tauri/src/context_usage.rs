@@ -718,7 +718,12 @@ impl ContextUsageCache {
         for &tail_size in CODEX_TAIL_STEPS {
             let (chunk, read_whole_file) = read_tail_chunk(path, file_len, tail_size);
             if chunk.is_empty() {
-                break;
+                // Nothing complete in this window: the last line is longer than `tail_size`, so
+                // try the bigger window instead of giving up.
+                if read_whole_file {
+                    break;
+                }
+                continue;
             }
             let data = parse_codex_chunk(&chunk, read_whole_file);
             let found_tokens = data.has_token_count;
@@ -1073,18 +1078,19 @@ impl DirChangeWatch {
         }
     }
 
-    fn wait(&self, timeout_ms: u32) -> bool {
+    /// `Some(true)` when a change was signalled, `Some(false)` on timeout, and `None` when the
+    /// watch cannot be re-armed (its directory was deleted or recreated). A handle left signalled
+    /// would turn the poll loop into a busy loop, so callers drop the watch on `None`.
+    fn wait(&self, timeout_ms: u32) -> Option<bool> {
         use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
         use windows_sys::Win32::Storage::FileSystem::FindNextChangeNotification;
         use windows_sys::Win32::System::Threading::WaitForSingleObject;
 
         let signaled = unsafe { WaitForSingleObject(self.handle, timeout_ms) } == WAIT_OBJECT_0;
-        if signaled {
-            unsafe {
-                FindNextChangeNotification(self.handle);
-            }
+        if signaled && unsafe { FindNextChangeNotification(self.handle) } == 0 {
+            return None;
         }
-        signaled
+        Some(signaled)
     }
 }
 
@@ -1164,13 +1170,16 @@ impl ContextUsageWatcher {
                             watcher = DirChangeWatch::open(dir);
                         }
                     }
-                    if let Some(ref w) = watcher {
-                        if w.wait(280) {
-                            // Brief coalesce window for multi-line JSONL flushes.
-                            std::thread::sleep(Duration::from_millis(45));
+                    let signaled = watcher.as_ref().and_then(|w| w.wait(280));
+                    match signaled {
+                        // Brief coalesce window for multi-line JSONL flushes.
+                        Some(true) => std::thread::sleep(Duration::from_millis(45)),
+                        Some(false) => {}
+                        // No watch (or a broken one): re-open it on the next iteration.
+                        None => {
+                            watcher = None;
+                            std::thread::sleep(Duration::from_millis(320));
                         }
-                    } else {
-                        std::thread::sleep(Duration::from_millis(320));
                     }
                 }
                 #[cfg(not(windows))]
@@ -2318,15 +2327,22 @@ fn read_and_fold_lines(
 fn fold_claude_line(line: &str, accum: &mut IncrementalAccum) {
     // User rows (prompts and tool results) mark when the next model request was sent.
     if line.contains("\"type\":\"user\"") {
-        if let Ok(obj) = serde_json::from_str::<Value>(line) {
-            let is_main_user = obj.get("type").and_then(Value::as_str) == Some("user")
-                && !obj.get("isSidechain").and_then(Value::as_bool).unwrap_or(false);
+        let Ok(obj) = serde_json::from_str::<Value>(line) else {
+            return;
+        };
+        // Only a genuine user row ends here. An assistant row can carry this literal in its own
+        // text (e.g. while editing a JSONL parser) and must still reach the usage handling below.
+        if obj.get("type").and_then(Value::as_str) == Some("user") {
+            let is_main_user = !obj
+                .get("isSidechain")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
             let ts = parse_timestamp_ms(obj.get("timestamp").and_then(Value::as_str));
             if is_main_user && ts.is_some() {
                 accum.last_user_ts_ms = ts;
             }
+            return;
         }
-        return;
     }
     // Fast pre-filter: only assistant entries carry usage.
     if !line.contains("\"assistant\"") || !line.contains("\"usage\"") {
@@ -2946,6 +2962,63 @@ mod tests {
     }
 
     #[test]
+    fn codex_tail_grows_past_512kib_when_last_line_is_huge() {
+        let home = temp_home("codex-big-tail");
+        let proj = home.join("work");
+        let sessions = home.join(".codex").join("sessions").join("2026").join("11");
+        fs::create_dir_all(&sessions).unwrap();
+
+        let file = sessions.join("rollout-2026-11-29-cx-big.jsonl");
+        let head = [
+            json!({
+                "timestamp": "2026-11-29T14:00:00Z",
+                "type": "session_meta",
+                "payload": { "id": "cx-big", "cwd": proj.to_string_lossy() }
+            }),
+            json!({
+                "timestamp": "2026-11-29T14:01:00Z",
+                "type": "event_msg",
+                "payload": {
+                    "type": "token_count",
+                    "info": {
+                        "total_token_usage": { "input_tokens": 1000, "output_tokens": 100, "total_tokens": 1100 },
+                        "last_token_usage": { "input_tokens": 1000, "output_tokens": 100, "total_tokens": 1100 },
+                        "model_context_window": 475000
+                    }
+                }
+            }),
+        ];
+        // The final line (a big tool output) is longer than the first tail window, so that
+        // window holds nothing but the tail of this line.
+        let big_output = "x".repeat(600 * 1024);
+        let last = format!(
+            r#"{{"timestamp":"2026-11-29T14:01:05Z","type":"response_item","payload":{{"type":"function_call_output","call_id":"c1","output":"{big_output}"}}}}"#
+        );
+        let mut text: Vec<String> = head.iter().map(|v| v.to_string()).collect();
+        text.push(last);
+        fs::write(&file, text.join("\n") + "\n").unwrap();
+
+        let cache = ContextUsageCache::default();
+        let snap = cache.query(
+            &home,
+            &ContextUsageRequest {
+                session_id: 1,
+                cli_id: "codex".into(),
+                cwd: proj.to_string_lossy().into_owned(),
+                resume_id: Some("cx-big".into()),
+                started_at_ms: now_ms(),
+                mode: Some("resume".into()),
+            },
+        );
+
+        assert!(snap.available);
+        assert_eq!(snap.context_tokens, Some(1_100));
+        assert_eq!(snap.context_window, Some(475_000));
+
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
     fn parses_claude_with_message_id_dedup_and_incremental_append() {
         let home = temp_home("claude");
         let proj = home.join("proj");
@@ -3118,6 +3191,39 @@ mod tests {
         assert_eq!(snap2.stats.avg_output_tokens_per_sec, Some(50.0));
         assert_eq!(snap2.stats.total_cache_hit_percent, Some(86.8));
         assert!((snap2.stats.cost_usd.unwrap() - 0.027525).abs() < 1e-9);
+
+        // Turn 3: the assistant row's own text contains the literal `"type":"user"`. It is still
+        // an assistant row and its usage must be counted.
+        writeln!(
+            f,
+            "{}",
+            json!({
+                "sessionId": "cl-1",
+                "cwd": proj.to_string_lossy(),
+                "type": "assistant",
+                "isSidechain": false,
+                "timestamp": "2026-11-29T15:02:00Z",
+                "message": {
+                    "id": "msg-3",
+                    "model": "claude-sonnet-4-5",
+                    "content": [{ "type": "text", "text": "if line.contains(\"type\":\"user\") { return; }" }],
+                    "usage": {
+                        "input_tokens": 1000,
+                        "cache_read_input_tokens": 14000,
+                        "cache_creation_input_tokens": 0,
+                        "output_tokens": 100
+                    }
+                }
+            })
+        )
+        .unwrap();
+        drop(f);
+
+        let snap3 = cache.query(&home, &req);
+        assert_eq!(snap3.context_tokens, Some(15_000));
+        assert_eq!(snap3.total_input_tokens, Some(41_500));
+        assert_eq!(snap3.total_output_tokens, Some(750));
+        assert_eq!(snap3.turns, Some(3));
 
         let _ = fs::remove_dir_all(&home);
     }
