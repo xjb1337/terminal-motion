@@ -198,12 +198,21 @@ fn read_messages(cli_id: &str, path: &Path) -> Vec<(Role, String)> {
 }
 
 /// Context the CLIs inject as user messages (AGENTS.md, environment, command echoes) starts
-/// with a tag or the AGENTS.md heading; real requests rarely do.
+/// with one of these markers; real requests rarely do.
 fn is_injected(text: &str) -> bool {
-    text.starts_with('<') || text.starts_with("# AGENTS.md")
+    let trimmed = text.trim_start();
+    trimmed.starts_with("# AGENTS.md")
+        || trimmed.starts_with("<environment_context>")
+        || trimmed.starts_with("<INSTRUCTIONS>")
+        || trimmed.starts_with("<user_instructions>")
+        || trimmed.starts_with("<system-reminder>")
+        || trimmed.starts_with("<command-message>")
+        || trimmed.starts_with("<local-command-")
 }
 
-fn joined_text(content: &Value) -> String {
+/// Text parts of a message content block. Injected context is dropped from user messages only:
+/// an assistant answer is free to start with `<` (HTML, JSX, SVG) and must be kept.
+fn joined_text(content: &Value, role: Role) -> String {
     let parts: Vec<&str> = match content {
         Value::String(text) => vec![text.as_str()],
         Value::Array(items) => items
@@ -221,7 +230,7 @@ fn joined_text(content: &Value) -> String {
     parts
         .into_iter()
         .map(str::trim)
-        .filter(|text| !text.is_empty() && !is_injected(text))
+        .filter(|text| !text.is_empty() && (role == Role::Assistant || !is_injected(text)))
         .collect::<Vec<_>>()
         .join("\n\n")
 }
@@ -240,7 +249,7 @@ fn codex_message(obj: &Value) -> Option<(Role, String)> {
         }
         _ => return None,
     };
-    non_empty(role, joined_text(payload.get("content")?))
+    non_empty(role, joined_text(payload.get("content")?, role))
 }
 
 fn claude_message(obj: &Value) -> Option<(Role, String)> {
@@ -254,7 +263,7 @@ fn claude_message(obj: &Value) -> Option<(Role, String)> {
         "assistant" => Role::Assistant,
         _ => return None,
     };
-    non_empty(role, joined_text(obj.get("message")?.get("content")?))
+    non_empty(role, joined_text(obj.get("message")?.get("content")?, role))
 }
 
 fn pi_message(obj: &Value) -> Option<(Role, String)> {
@@ -274,7 +283,7 @@ fn pi_message(obj: &Value) -> Option<(Role, String)> {
         }
         _ => return None,
     };
-    non_empty(role, joined_text(msg.get("content")?))
+    non_empty(role, joined_text(msg.get("content")?, role))
 }
 
 fn antigravity_message(obj: &Value) -> Option<(Role, String)> {
@@ -289,7 +298,12 @@ fn antigravity_message(obj: &Value) -> Option<(Role, String)> {
             (!is_injected(request)).then(|| non_empty(Role::User, request.to_string()))?
         }
         // Responses that call tools only narrate the next step.
-        "PLANNER_RESPONSE" if obj.get("tool_calls").is_none() => {
+        "PLANNER_RESPONSE"
+            if !obj
+                .get("tool_calls")
+                .and_then(Value::as_array)
+                .is_some_and(|calls| !calls.is_empty()) =>
+        {
             non_empty(Role::Assistant, content.trim().to_string())
         }
         _ => None,
@@ -523,5 +537,40 @@ mod tests {
             Some("## Final Answer\n\n```rs\nfn main() {}\n```")
         );
         assert!(latest_assistant_from_messages(&[(Role::User, "only user".to_string())]).is_none());
+    }
+
+    #[test]
+    fn keeps_markup_answers_and_only_drops_injected_user_context() {
+        let claude = |kind: &str, text: &str| {
+            serde_json::json!({
+                "type": kind,
+                "message": { "role": kind, "content": [{ "type": "text", "text": text }] }
+            })
+        };
+        // Assistant answers may legitimately start with markup.
+        assert_eq!(
+            claude_message(&claude("assistant", "<div class=\"x\">done</div>")).map(|(_, t)| t),
+            Some("<div class=\"x\">done</div>".to_string())
+        );
+        // Injected context is dropped from user rows only.
+        assert!(claude_message(&claude("user", "<system-reminder>be brief</system-reminder>")).is_none());
+        assert_eq!(
+            claude_message(&claude("user", "<svg>broken</svg> 请修复")).map(|(_, t)| t),
+            Some("<svg>broken</svg> 请修复".to_string())
+        );
+        let codex = serde_json::json!({
+            "type": "response_item",
+            "payload": { "role": "assistant", "content": [{ "type": "output_text", "text": "<Button />" }] }
+        });
+        assert_eq!(codex_message(&codex).map(|(_, t)| t), Some("<Button />".to_string()));
+
+        // Antigravity: an empty or absent tool_calls list is a final answer, a populated one is not.
+        let planner = |calls: serde_json::Value| {
+            serde_json::json!({ "type": "PLANNER_RESPONSE", "content": "All done", "tool_calls": calls })
+        };
+        let done = Some("All done".to_string());
+        assert_eq!(antigravity_message(&planner(serde_json::json!([]))).map(|(_, t)| t), done.clone());
+        assert_eq!(antigravity_message(&planner(serde_json::Value::Null)).map(|(_, t)| t), done);
+        assert!(antigravity_message(&planner(serde_json::json!([{ "name": "run_command" }]))).is_none());
     }
 }

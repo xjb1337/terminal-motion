@@ -221,7 +221,10 @@ fn extract_raw_text_from_content(content: &Value) -> String {
     }
 }
 
-fn read_tail_lines(file_path: &Path, max_bytes: u64) -> Vec<String> {
+/// Last lines of the file within `max_bytes`. The window never reaches back before `head_end`
+/// (the offset just past the last complete line the head scan already read), so the two scans
+/// cannot count the same turn twice.
+fn read_tail_lines(file_path: &Path, max_bytes: u64, head_end: usize) -> Vec<String> {
     let Ok(mut file) = File::open(file_path) else {
         return Vec::new();
     };
@@ -232,7 +235,11 @@ fn read_tail_lines(file_path: &Path, max_bytes: u64) -> Vec<String> {
     if len == 0 {
         return Vec::new();
     }
-    let start = len.saturating_sub(max_bytes);
+    let head_end = head_end as u64;
+    let start = len.saturating_sub(max_bytes).max(head_end);
+    if start >= len {
+        return Vec::new();
+    }
     if start > 0 && file.seek(SeekFrom::Start(start)).is_err() {
         return Vec::new();
     }
@@ -242,8 +249,8 @@ fn read_tail_lines(file_path: &Path, max_bytes: u64) -> Vec<String> {
     }
     let text = String::from_utf8_lossy(&buf);
     let mut lines = text.lines();
-    if start > 0 {
-        // Drop potentially partial first line when starting mid-file.
+    if start > head_end {
+        // The window begins mid-file at a byte that is not a line start: drop the partial line.
         lines.next();
     }
     lines.map(str::to_string).collect()
@@ -256,6 +263,26 @@ struct DigestAcc {
     last_prompt: String,
     last_reply: String,
     turn_count: u32,
+    last_user_message: String,
+    reply_since_last_user: bool,
+}
+
+/// Codex writes every prompt twice (as an `event_msg` and as a `response_item` whose content may
+/// also carry appended context parts). True when `a` and `b` are the same prompt, give or take
+/// such appended context.
+fn is_same_user_prompt(a: &str, b: &str) -> bool {
+    if a == b {
+        return true;
+    }
+    let (prompt, extended) = if b.starts_with(a) {
+        (a, b)
+    } else if a.starts_with(b) {
+        (b, a)
+    } else {
+        return false;
+    };
+    let rest = &extended[prompt.len()..];
+    rest.starts_with('\n') || rest.starts_with('<')
 }
 
 impl DigestAcc {
@@ -267,7 +294,14 @@ impl DigestAcc {
         if cleaned.is_empty() {
             return;
         }
+        // The same prompt logged again before any reply is the duplicate record, not a new turn.
+        let trimmed = raw.trim();
+        if !self.reply_since_last_user && is_same_user_prompt(&self.last_user_message, trimmed) {
+            return;
+        }
         self.turn_count = self.turn_count.saturating_add(1);
+        self.last_user_message = trimmed.to_string();
+        self.reply_since_last_user = false;
         if self.first_prompt_raw.is_empty() {
             self.first_prompt_raw = cleaned.clone();
         }
@@ -283,6 +317,7 @@ impl DigestAcc {
         let cleaned = clean_assistant_summary(raw, 260);
         if !cleaned.is_empty() {
             self.last_reply = cleaned;
+            self.reply_since_last_user = true;
         }
     }
 
@@ -323,16 +358,19 @@ fn parse_timestamp_ms(raw: Option<&str>) -> Option<i64> {
         .map(|dt| dt.timestamp_millis())
 }
 
-fn read_head(file_path: &Path, max_bytes: usize) -> String {
+/// First `max_bytes` of the file (its last line may be cut short), together with the offset just
+/// past its last complete line so a tail scan can start exactly where this one stopped.
+fn read_head(file_path: &Path, max_bytes: usize) -> (String, usize) {
     let Ok(mut file) = File::open(file_path) else {
-        return String::new();
+        return (String::new(), 0);
     };
     let mut buf = vec![0u8; max_bytes];
     let Ok(n) = file.read(&mut buf) else {
-        return String::new();
+        return (String::new(), 0);
     };
     buf.truncate(n);
-    String::from_utf8_lossy(&buf).into_owned()
+    let complete_end = buf.iter().rposition(|&b| b == b'\n').map_or(0, |pos| pos + 1);
+    (String::from_utf8_lossy(&buf).into_owned(), complete_end)
 }
 
 fn collect_recent_jsonl(
@@ -512,17 +550,25 @@ pub fn read_git_branch(dir_path: &str) -> String {
 
 /// Read the entire first line (session_meta can hold full instructions),
 /// then read at most 256 KiB of subsequent lines searching for a title.
-fn read_codex_lines(file_path: &Path) -> Vec<String> {
+/// First line (unlimited) plus the following lines within 256 KiB, with the offset just past the
+/// last complete line read so the tail scan can start there.
+fn read_codex_lines(file_path: &Path) -> (Vec<String>, usize) {
     let Ok(file) = File::open(file_path) else {
-        return Vec::new();
+        return (Vec::new(), 0);
     };
     let mut reader = BufReader::new(file);
     let mut lines = Vec::new();
+    let mut consumed;
+    let mut complete_end = 0usize;
 
     let mut first = Vec::new();
     match reader.read_until(b'\n', &mut first) {
-        Ok(0) | Err(_) => return lines,
+        Ok(0) | Err(_) => return (lines, 0),
         Ok(_) => {
+            consumed = first.len();
+            if first.last() == Some(&b'\n') {
+                complete_end = consumed;
+            }
             while matches!(first.last(), Some(b'\n' | b'\r')) {
                 first.pop();
             }
@@ -538,6 +584,10 @@ fn read_codex_lines(file_path: &Path) -> Vec<String> {
             Ok(0) | Err(_) => break,
             Ok(n) => {
                 remaining = remaining.saturating_sub(n);
+                consumed += n;
+                if buf.last() == Some(&b'\n') {
+                    complete_end = consumed;
+                }
                 while matches!(buf.last(), Some(b'\n' | b'\r')) {
                     buf.pop();
                 }
@@ -545,7 +595,7 @@ fn read_codex_lines(file_path: &Path) -> Vec<String> {
             }
         }
     }
-    lines
+    (lines, complete_end)
 }
 
 fn process_codex_obj(obj: &Value, id: &mut String, cwd: &mut String, updated_at: &mut i64, acc: &mut DigestAcc) {
@@ -623,7 +673,7 @@ fn scan_codex_history(home_dir: &Path) -> Vec<ConversationItem> {
         let mut updated_at = mtime_ms;
         let mut acc = DigestAcc::default();
 
-        let head_lines = read_codex_lines(&file);
+        let (head_lines, head_end) = read_codex_lines(&file);
         for line in &head_lines {
             let Ok(obj) = serde_json::from_str::<Value>(line) else {
                 continue;
@@ -634,7 +684,7 @@ fn scan_codex_history(home_dir: &Path) -> Vec<ConversationItem> {
         let file_len = fs::metadata(&file).map(|m| m.len()).unwrap_or(0);
         if file_len > 256 * 1024 {
             let mut tail_acc = DigestAcc::default();
-            for line in read_tail_lines(&file, 96 * 1024) {
+            for line in read_tail_lines(&file, 96 * 1024, head_end) {
                 let Ok(obj) = serde_json::from_str::<Value>(&line) else {
                     continue;
                 };
@@ -646,7 +696,7 @@ fn scan_codex_history(home_dir: &Path) -> Vec<ConversationItem> {
             if !tail_acc.last_prompt.is_empty() {
                 acc.last_prompt = tail_acc.last_prompt;
             }
-            acc.turn_count = acc.turn_count.max(acc.turn_count.saturating_add(tail_acc.turn_count));
+            acc.turn_count = acc.turn_count.saturating_add(tail_acc.turn_count);
         }
 
         if !id.is_empty() {
@@ -713,7 +763,7 @@ fn scan_claude_history(home_dir: &Path) -> Vec<ConversationItem> {
     let mut items = Vec::new();
 
     for (file, mtime_ms) in files {
-        let head = read_head(&file, 48 * 1024);
+        let (head, head_end) = read_head(&file, 48 * 1024);
         if head.is_empty() {
             continue;
         }
@@ -735,7 +785,7 @@ fn scan_claude_history(home_dir: &Path) -> Vec<ConversationItem> {
         let file_len = fs::metadata(&file).map(|m| m.len()).unwrap_or(0);
         if file_len > 48 * 1024 {
             let mut tail_acc = DigestAcc::default();
-            for line in read_tail_lines(&file, 96 * 1024) {
+            for line in read_tail_lines(&file, 96 * 1024, head_end) {
                 let Ok(obj) = serde_json::from_str::<Value>(&line) else {
                     continue;
                 };
@@ -813,7 +863,7 @@ fn scan_pi_history(home_dir: &Path) -> Vec<ConversationItem> {
     let mut items = Vec::new();
 
     for (file, mtime_ms) in files {
-        let head = read_head(&file, 32 * 1024);
+        let (head, head_end) = read_head(&file, 32 * 1024);
         if head.is_empty() {
             continue;
         }
@@ -835,7 +885,7 @@ fn scan_pi_history(home_dir: &Path) -> Vec<ConversationItem> {
         let file_len = fs::metadata(&file).map(|m| m.len()).unwrap_or(0);
         if file_len > 32 * 1024 {
             let mut tail_acc = DigestAcc::default();
-            for line in read_tail_lines(&file, 96 * 1024) {
+            for line in read_tail_lines(&file, 96 * 1024, head_end) {
                 let Ok(obj) = serde_json::from_str::<Value>(&line) else {
                     continue;
                 };
@@ -943,7 +993,13 @@ fn process_antigravity_obj(
     if kind == "USER_INPUT" {
         *has_user_input = true;
         acc.record_user(&extract_raw_user_request(content));
-    } else if kind == "PLANNER_RESPONSE" && obj.get("tool_calls").is_none() {
+    } else if kind == "PLANNER_RESPONSE"
+        // Tool-calling responses only narrate the next step; an empty list is a final answer.
+        && !obj
+            .get("tool_calls")
+            .and_then(Value::as_array)
+            .is_some_and(|calls| !calls.is_empty())
+    {
         acc.record_assistant(content);
     }
     if cwd.is_empty() && !content.is_empty() {
@@ -996,7 +1052,7 @@ fn scan_antigravity_history(home_dir: &Path) -> Vec<ConversationItem> {
 
     let mut items = Vec::new();
     for (id, transcript, mtime_ms) in candidates {
-        let head = read_head(&transcript, 64 * 1024);
+        let (head, head_end) = read_head(&transcript, 64 * 1024);
         if head.is_empty() {
             continue;
         }
@@ -1019,7 +1075,7 @@ fn scan_antigravity_history(home_dir: &Path) -> Vec<ConversationItem> {
         let file_len = fs::metadata(&transcript).map(|m| m.len()).unwrap_or(0);
         if file_len > 64 * 1024 {
             let mut tail_acc = DigestAcc::default();
-            for line in read_tail_lines(&transcript, 96 * 1024) {
+            for line in read_tail_lines(&transcript, 96 * 1024, head_end) {
                 let Ok(obj) = serde_json::from_str::<Value>(&line) else {
                     continue;
                 };
@@ -1346,6 +1402,100 @@ mod tests {
         assert!(!item.summary.contains("好的，"));
         assert!(!item.summary.contains("###"));
         assert_eq!(item.turn_count, 2);
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn counts_each_turn_once_across_head_tail_and_codex_duplicates() {
+        let base = std::env::temp_dir().join(format!("tm-hist-turns-{}", uuid::Uuid::new_v4()));
+        let proj = base.join("turns-app");
+        fs::create_dir_all(&proj).unwrap();
+
+        // Claude: the big assistant line pushes the file past the 48 KiB head window, so the tail
+        // scan runs too. Its turns must still be counted once each.
+        let claude_dir = base.join(".claude").join("projects").join("p-turns");
+        fs::create_dir_all(&claude_dir).unwrap();
+        let user = |text: &str, ts: &str| {
+            serde_json::json!({
+                "sessionId": "cl-turns", "cwd": proj, "type": "user", "timestamp": ts,
+                "message": { "role": "user", "content": [{ "type": "text", "text": text }] }
+            })
+        };
+        let assistant = |text: &str, ts: &str| {
+            serde_json::json!({
+                "sessionId": "cl-turns", "cwd": proj, "type": "assistant", "timestamp": ts,
+                "message": { "role": "assistant", "content": [{ "type": "text", "text": text }] }
+            })
+        };
+        let padding = "x".repeat(50 * 1024);
+        let claude_lines = [
+            user("first prompt", "2026-11-30T10:00:00Z").to_string(),
+            assistant(&padding, "2026-11-30T10:00:05Z").to_string(),
+            user("second prompt", "2026-11-30T10:01:00Z").to_string(),
+            assistant("second reply", "2026-11-30T10:01:05Z").to_string(),
+            user("third prompt", "2026-11-30T10:02:00Z").to_string(),
+            assistant("third reply", "2026-11-30T10:02:05Z").to_string(),
+        ];
+        fs::write(
+            claude_dir.join("c-turns.jsonl"),
+            claude_lines.join("\n") + "\n",
+        )
+        .unwrap();
+
+        // Codex: every prompt is logged twice, the second copy possibly with appended context.
+        let codex_dir = base.join(".codex").join("sessions");
+        fs::create_dir_all(&codex_dir).unwrap();
+        let codex_lines = [
+            serde_json::json!({
+                "type": "session_meta",
+                "payload": { "id": "cx-turns", "cwd": proj, "timestamp": "2026-11-29T10:00:00Z" }
+            }),
+            serde_json::json!({
+                "type": "event_msg",
+                "payload": { "type": "user_message", "message": "Fix build error" }
+            }),
+            serde_json::json!({
+                "type": "response_item",
+                "payload": { "role": "user", "content": [{ "type": "input_text", "text": "Fix build error" }] }
+            }),
+            serde_json::json!({
+                "type": "response_item",
+                "payload": { "role": "assistant", "content": [{ "type": "output_text", "text": "Fixed." }] }
+            }),
+            serde_json::json!({
+                "type": "event_msg",
+                "payload": { "type": "user_message", "message": "Add tests" }
+            }),
+            serde_json::json!({
+                "type": "response_item",
+                "payload": {
+                    "role": "user",
+                    "content": [
+                        { "type": "input_text", "text": "Add tests" },
+                        { "type": "input_text", "text": "<environment_context>cwd</environment_context>" }
+                    ]
+                }
+            }),
+            serde_json::json!({
+                "type": "response_item",
+                "payload": { "role": "assistant", "content": [{ "type": "output_text", "text": "Added." }] }
+            }),
+        ];
+        fs::write(
+            codex_dir.join("c-turns.jsonl"),
+            codex_lines.iter().map(|v| v.to_string()).collect::<Vec<_>>().join("\n") + "\n",
+        )
+        .unwrap();
+
+        let res = scan_all_history(&base);
+        let claude = res.conversations.iter().find(|c| c.id == "cl-turns").expect("claude item");
+        assert_eq!(claude.turn_count, 3);
+        assert_eq!(claude.last_prompt, "third prompt");
+        assert!(claude.last_reply.contains("third reply"));
+        let codex = res.conversations.iter().find(|c| c.id == "cx-turns").expect("codex item");
+        assert_eq!(codex.turn_count, 2);
+        assert_eq!(codex.last_prompt, "Add tests");
 
         let _ = fs::remove_dir_all(&base);
     }
