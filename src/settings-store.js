@@ -189,6 +189,17 @@
     }, 320);
   }
 
+  // A change made right before the window closes must still reach settings.json, otherwise the
+  // older file is reloaded on the next launch. Best effort: the IPC is fire-and-forget here.
+  function flushDiskSync() {
+    if (!diskTimer) return;
+    clearTimeout(diskTimer);
+    diskTimer = null;
+    window.motion?.writeSettings?.(state).catch(() => {});
+  }
+  window.addEventListener('pagehide', flushDiskSync);
+  window.addEventListener('beforeunload', flushDiskSync);
+
   function emit(changedKeys) {
     for (const fn of listeners) {
       try { fn(state, changedKeys); } catch { /* ignore listener errors */ }

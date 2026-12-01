@@ -576,6 +576,12 @@ function stopShortcutRecording() {
     recordingShortcutListener = null;
   }
   recordingShortcutId = null;
+  // The capture-phase listener swallowed every keydown in the app; make sure no button is
+  // left showing the recording state once it is gone.
+  document.querySelectorAll('.shortcut-record-btn[data-recording="true"]').forEach((b) => {
+    b.dataset.recording = 'false';
+    b.textContent = window.MotionShortcuts.getDisplayBadge(b.dataset.actionId);
+  });
 }
 
 function setShortcutsFeedback(text, tone = '') {

@@ -873,6 +873,8 @@ function applyTabLayoutMode(nextMode, { persist = true, autoExpandSidebar = fals
 }
 
 function setSettingsSection(sectionId) {
+  // A shortcut recording in progress must not outlive the panel that started it.
+  if (activeSettingsSection !== (sectionId || 'appearance')) stopShortcutRecording?.();
   activeSettingsSection = sectionId || 'appearance';
   document.querySelectorAll('.settings-nav-item').forEach((btn) => {
     btn.setAttribute('aria-selected', String(btn.dataset.settingsSection === activeSettingsSection));
@@ -977,6 +979,8 @@ window.syncShortcutTooltips = syncShortcutTooltips;
 function setView(viewName) {
   initialViewResolved = true;
   const previousView = currentViewName;
+  // Leaving Settings cancels a shortcut recording: its listener blocks typing everywhere else.
+  if (viewName !== 'settings') stopShortcutRecording?.();
   currentViewName = viewName;
   const isTerminal = viewName === 'terminal';
   const isCollab = viewName === 'collab';
@@ -3076,6 +3080,8 @@ async function restartActiveSession(options = {}) {
   sessions.delete(oldId);
   const newId = ++sessionCounter;
   session.id = newId;
+  // Tab reordering resolves DOM tabs through this attribute; keep it in step with the new id.
+  session.wrapper.dataset.sessionId = String(newId);
   session.outputQueue.length = 0;
   session.writing = false;
   session.acknowledgedOutput = 0;
@@ -3348,6 +3354,10 @@ async function openSession(target, title, options = {}) {
     if (event.type !== 'keydown') return true;
     const key = event.key.toLowerCase();
     if (event.key === 'F3' && terminalSearch.isOpen()) return false;
+    // App shortcuts (default or rebound) are handled by the document listener; letting xterm
+    // consume them would send their control sequences to the PTY instead.
+    const MS = window.MotionShortcuts;
+    if (MS?.DEFS?.some((def) => MS.matchesEvent(def.id, event))) return false;
     if (event.ctrlKey && !event.altKey) {
       if (event.shiftKey && key === 'c') {
         const selected = terminal.getSelection();
@@ -3663,7 +3673,8 @@ const commandPalette = createCommandPalette({
       keywords: 'theme system auto light dark',
       run: () => {
         selectedThemeId = 'system';
-        localStorage.setItem('motion-theme', 'system');
+        if (window.MotionSettings) window.MotionSettings.set({ theme: 'system' });
+        else localStorage.setItem('motion-theme', 'system');
         applyAppearance();
       },
     });
@@ -3678,7 +3689,8 @@ const commandPalette = createCommandPalette({
         keywords: `theme color ${theme.id} ${theme.name} ${theme.mode || ''}`,
         run: () => {
           selectedThemeId = theme.id;
-          localStorage.setItem('motion-theme', theme.id);
+          if (window.MotionSettings) window.MotionSettings.set({ theme: theme.id });
+          else localStorage.setItem('motion-theme', theme.id);
           applyAppearance();
         },
       });
@@ -3885,7 +3897,8 @@ const commandPalette = createCommandPalette({
         keywords: 'notify notification toggle desktop alert',
         run: () => {
           const next = !isNotificationsEnabled();
-          localStorage.setItem('motion-notifications', next ? '1' : '0');
+          if (window.MotionSettings) window.MotionSettings.set({ notifications: next });
+          else localStorage.setItem('motion-notifications', next ? '1' : '0');
           syncPreferenceCheckboxes();
           setTransientStatus(next ? '已开启桌面通知。' : '已关闭桌面通知。', 2200);
         },
