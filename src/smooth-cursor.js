@@ -32,7 +32,8 @@
       clearInterval(blinkTimer);
       blinkTimer = null;
       blinkOn = true;
-      caret.style.opacity = '';
+      // Visibility is driven by the data attribute; clear it so the caret is not left dimmed.
+      caret.dataset.blinkOff = 'false';
     }
 
     function resetBlink(cfg) {

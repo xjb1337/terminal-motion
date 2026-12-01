@@ -232,7 +232,9 @@ function createTerminalSearch({
       event.preventDefault();
       step(event.shiftKey ? -1 : 1);
     } else if (event.key === 'F3') {
+      // The document listener handles F3 as well; stepping here must not be repeated there.
       event.preventDefault();
+      event.stopPropagation();
       step(event.shiftKey ? -1 : 1);
     } else if (event.key === 'Escape') {
       event.preventDefault();
