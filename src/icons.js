@@ -241,11 +241,11 @@
       'M8 13.8a2.6 2.6 0 0 1-2.25-1.3L3.8 9.12a2.6 2.6 0 0 1 0-2.6l1.95-3.38A2.6 2.6 0 0 1 8 1.84',
       'M8 5.4 10.25 6.7v2.6L8 10.6 5.75 9.3V6.7z',
     ],
-    // Antigravity rising chevron peak + floating star accent
+    // Antigravity sleek rising chevron peak (no crossbar) + floating apex dot
     antigravity: [
-      'M3.2 12.8 8 3.2l4.8 9.6',
-      'M5.4 9.5h5.2',
-      { tag: 'circle', cx: 8, cy: 12.4, r: 1.05, fill: 'currentColor', stroke: 'none' },
+      'M3 12.6 8 3l5 9.6',
+      'M5.6 12.4 8 7.8l2.4 4.6',
+      { tag: 'circle', cx: 8, cy: 12.4, r: 0.9, fill: 'currentColor', stroke: 'none' },
     ],
     // Pi geometric vector glyph (crisp across all OS fonts)
     pi: [

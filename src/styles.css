@@ -520,17 +520,6 @@ button:disabled { cursor: default; opacity: 0.42; }
   white-space: nowrap;
   color: var(--ink);
 }
-.brand-icon {
-  display: grid;
-  place-items: center;
-  width: 22px;
-  height: 20px;
-  border-radius: var(--radius-xs);
-  border: 1px solid color-mix(in srgb, var(--accent) 38%, transparent);
-  background: color-mix(in srgb, var(--accent) 14%, transparent);
-  color: var(--accent);
-  font: 700 11px var(--mono);
-}
 .brand-version {
   padding: 1px 6px;
   border-radius: 9999px;
@@ -5298,6 +5287,13 @@ dialog::backdrop {
   color: var(--brand-color, var(--ink-secondary));
   line-height: 0;
 }
+.brand-icon--plain {
+  width: auto;
+  height: auto;
+  border: 0;
+  background: transparent;
+  border-radius: 0;
+}
 .brand-icon .brand-svg {
   display: block;
   flex-shrink: 0;
@@ -5317,10 +5313,31 @@ dialog::backdrop {
   border: 1px solid color-mix(in srgb, var(--brand-color, var(--accent)) 26%, transparent);
 }
 .brand-icon.conv-glyph {
-  width: 16px;
-  height: 16px;
-  background: transparent;
+  width: 18px;
+  height: 18px;
+  flex: 0 0 18px;
+  border-radius: var(--radius-xs);
+  border: 1px solid color-mix(in srgb, var(--brand-color, var(--ink-subtle)) 24%, transparent);
+  background: color-mix(in srgb, var(--brand-color, var(--ink-subtle)) 10%, var(--surface-2));
+}
+.cli-shortcut .brand-icon.conv-glyph {
+  width: 22px;
+  height: 22px;
+  flex: 0 0 22px;
+}
+.shell-shortcut-btn .brand-icon.conv-glyph {
+  width: 15px;
+  height: 15px;
+  flex: 0 0 15px;
   border: 0;
+  background: transparent;
+}
+.brand-icon.session-brand-icon {
+  width: 15px;
+  height: 15px;
+  border: 0;
+  background: transparent;
+  border-radius: 0;
 }
 .brand-icon.cli-glyph-lg {
   width: 38px;

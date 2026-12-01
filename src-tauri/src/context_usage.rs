@@ -615,6 +615,8 @@ impl ContextUsageCache {
             .unwrap_or_default();
 
         let cutoff_ms = started_at_ms.saturating_sub(SESSION_MATCH_GRACE_MS);
+        let home_cwd_key = normalize_cwd_key(&home_dir.to_string_lossy());
+        let requesting_home_dir = !home_cwd_key.is_empty() && normalized_cwd == home_cwd_key;
 
         struct ScoredCandidate {
             path: PathBuf,
@@ -635,11 +637,14 @@ impl ContextUsageCache {
             let Some(meta) = self.get_head_meta(cli_id, &path, len, mtime_ms) else {
                 continue;
             };
-            if meta.no_workspace {
+            if meta.no_workspace && !requesting_home_dir {
                 continue;
             }
-            let cwd_matches = if meta.cwd_keys.is_empty() && cli_id == "antigravity" {
+            let cwd_matches = if meta.no_workspace && requesting_home_dir {
+                true
+            } else if meta.cwd_keys.is_empty() && cli_id == "antigravity" {
                 antigravity_head_mentions_cwd(&path, normalized_cwd)
+                    || (requesting_home_dir && !is_continue && started_at_ms > 0)
             } else {
                 meta.cwd_keys.iter().any(|k| k == normalized_cwd)
             };
@@ -3592,6 +3597,117 @@ mod tests {
         assert_eq!(snap.context_tokens, Some(342_103));
         assert_eq!(snap.context_window, Some(475_000));
         assert!(!snap.window_estimated);
+
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn matches_antigravity_no_workspace_session_only_for_home_dir() {
+        let home = std::env::temp_dir().join(format!("tm-ctx-agy-home-{}", uuid::Uuid::new_v4()));
+        let other_proj = home.join("other-proj");
+        fs::create_dir_all(&other_proj).unwrap();
+
+        let logs_dir = home
+            .join(".gemini")
+            .join("antigravity-cli")
+            .join("brain")
+            .join("16ed08f1-41f9-4a01-815a-03b34129dd02")
+            .join(".system_generated")
+            .join("logs");
+        fs::create_dir_all(&logs_dir).unwrap();
+        let file = logs_dir.join("transcript.jsonl");
+
+        let mut f = File::create(&file).unwrap();
+        let start_ts = "2026-11-30T15:58:52Z";
+        let end_ts = "2026-11-30T15:58:57Z";
+        let started_ms = parse_timestamp_ms(Some(start_ts)).unwrap();
+        writeln!(
+            f,
+            "{}",
+            json!({
+                "step_index": 0,
+                "source": "USER_EXPLICIT",
+                "type": "USER_INPUT",
+                "created_at": start_ts,
+                "content": "<USER_REQUEST>\nhello\n</USER_REQUEST>"
+            })
+        )
+        .unwrap();
+        writeln!(
+            f,
+            "{}",
+            json!({
+                "step_index": 1,
+                "source": "SYSTEM_SDK",
+                "type": "SYSTEM_MESSAGE",
+                "created_at": start_ts,
+                "content": "CodeGraph 状态：当前为平时对话（无活动项目工作区），已禁用 CodeGraph。"
+            })
+        )
+        .unwrap();
+        writeln!(
+            f,
+            "{}",
+            json!({
+                "step_index": 2,
+                "source": "MODEL",
+                "type": "PLANNER_RESPONSE",
+                "created_at": start_ts,
+                "model": "gemini-4-neon-high",
+                "input_tokens": 2706,
+                "cache_read_tokens": 18586,
+                "output_tokens": 627,
+                "tool_calls": [{ "name": "run_command" }]
+            })
+        )
+        .unwrap();
+        writeln!(
+            f,
+            "{}",
+            json!({
+                "step_index": 3,
+                "source": "MODEL",
+                "type": "GENERIC",
+                "created_at": end_ts,
+                "content": "done"
+            })
+        )
+        .unwrap();
+        drop(f);
+
+        let cache = ContextUsageCache::default();
+        // Should NOT match an unrelated project directory
+        let proj_snap = cache.query(
+            &home,
+            &ContextUsageRequest {
+                session_id: 91,
+                cli_id: "antigravity".into(),
+                cwd: other_proj.to_string_lossy().into_owned(),
+                resume_id: None,
+                started_at_ms: started_ms,
+                mode: Some("new".into()),
+            },
+        );
+        assert!(!proj_snap.available);
+
+        // SHOULD match when the session cwd is the home directory itself
+        let home_snap = cache.query(
+            &home,
+            &ContextUsageRequest {
+                session_id: 92,
+                cli_id: "antigravity".into(),
+                cwd: home.to_string_lossy().into_owned(),
+                resume_id: None,
+                started_at_ms: started_ms,
+                mode: Some("new".into()),
+            },
+        );
+        assert!(home_snap.available);
+        assert_eq!(home_snap.source, "transcript");
+        assert_eq!(home_snap.model.as_deref(), Some("gemini-4-neon-high"));
+        assert_eq!(home_snap.cache_read_tokens, Some(18_586));
+        assert_eq!(home_snap.stats.total_cache_read_tokens, Some(18_586));
+        assert!(home_snap.stats.output_tokens_per_sec.unwrap_or(0.0) > 100.0);
 
         let _ = fs::remove_dir_all(&home);
     }
