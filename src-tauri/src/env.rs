@@ -75,8 +75,21 @@ pub fn local_app_data() -> PathBuf {
         .unwrap_or_else(|_| PathBuf::from(home_dir()).join("AppData").join("Local"))
 }
 
+/// Windows PowerShell 5.1 ends a single-quoted string at these Unicode smart quotes as well as at
+/// `'`, so every one of them has to be doubled to stay inside the literal.
+fn is_ps_single_quote(c: char) -> bool {
+    matches!(c, '\'' | '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}')
+}
+
 pub fn quote_ps(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "''"))
+    let mut escaped = String::with_capacity(value.len() + 2);
+    for c in value.chars() {
+        escaped.push(c);
+        if is_ps_single_quote(c) {
+            escaped.push(c);
+        }
+    }
+    format!("'{escaped}'")
 }
 
 /// `.cmd` / `.bat` files always run through cmd.exe, which re-parses arguments even when the caller
@@ -87,11 +100,29 @@ pub fn is_batch_file(path: &str) -> bool {
 }
 
 /// True when `arg` cannot change the meaning of a cmd.exe command line: no command separators,
-/// redirections, escapes, variable expansion, quotes or control characters.
+/// redirections, escapes, variable expansion, quotes or control characters. The smart quotes are
+/// rejected too because PowerShell reads them as string delimiters.
 pub fn is_cmd_safe_arg(arg: &str) -> bool {
-    !arg
-        .chars()
-        .any(|c| c.is_control() || matches!(c, '&' | '|' | '<' | '>' | '^' | '%' | '!' | '"'))
+    !arg.chars().any(|c| {
+        c.is_control()
+            || matches!(
+                c,
+                '&' | '|'
+                    | '<'
+                    | '>'
+                    | '^'
+                    | '%'
+                    | '!'
+                    | '"'
+                    | '\u{2018}'
+                    | '\u{2019}'
+                    | '\u{201A}'
+                    | '\u{201B}'
+                    | '\u{201C}'
+                    | '\u{201D}'
+                    | '\u{201E}'
+            )
+    })
 }
 
 pub fn encode_ps_command(script: &str) -> String {
@@ -455,9 +486,23 @@ mod tests {
         assert!(!is_batch_file("tool.exe"));
         assert!(is_cmd_safe_arg(r"C:\Program Files (x86)\a b\file.rs:12:3"));
         assert!(is_cmd_safe_arg("01a22a86-b1f9-76b1-bd99-ab818d4f5a14"));
-        for bad in ["a&calc", "a|b", "a>b", "a<b", "a^b", "%PATH%", "!x!", "a\"b", "a\nb"] {
+        for bad in [
+            "a&calc", "a|b", "a>b", "a<b", "a^b", "%PATH%", "!x!", "a\"b", "a\nb", "a\u{2019}b",
+            "a\u{2018}b", "a\u{201C}b",
+        ] {
             assert!(!is_cmd_safe_arg(bad), "{bad:?} should be rejected");
         }
+    }
+
+    #[test]
+    fn quote_ps_doubles_ascii_and_smart_single_quotes() {
+        assert_eq!(quote_ps("it's"), "'it''s'");
+        assert_eq!(quote_ps("a\u{2019}; calc; #"), "'a\u{2019}\u{2019}; calc; #'");
+        for q in ['\u{2018}', '\u{201A}', '\u{201B}'] {
+            let quoted = quote_ps(&format!("x{q}y"));
+            assert_eq!(quoted, format!("'x{q}{q}y'"));
+        }
+        assert_eq!(quote_ps("plain path"), "'plain path'");
     }
 
     #[test]
