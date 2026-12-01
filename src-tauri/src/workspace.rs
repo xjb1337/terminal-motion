@@ -217,7 +217,11 @@ pub async fn run_git(
         return Err(message);
     }
 
-    Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+    // Only trailing newlines are trimmed: `git status --porcelain` lines start with a meaningful
+    // space (` M file`), and stripping it corrupts the `XY path` columns.
+    Ok(String::from_utf8_lossy(&output.stdout)
+        .trim_end_matches(['\r', '\n'])
+        .to_string())
 }
 
 pub async fn create_project(

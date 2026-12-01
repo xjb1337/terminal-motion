@@ -355,16 +355,21 @@ fn task_file_path(task_id: &str) -> Result<PathBuf, String> {
     Ok(tasks_dir().join(format!("{task_id}.json")))
 }
 
+/// Serialises task persistence so concurrent commands never share one `.json.tmp` file.
+static TASK_SAVE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 fn save_task(task: &CollabTask) -> Result<(), String> {
+    let _guard = TASK_SAVE_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let dir = tasks_dir();
     fs::create_dir_all(&dir).map_err(|_| "无法创建协同任务存储目录。".to_string())?;
     let path = task_file_path(&task.id)?;
     let tmp = dir.join(format!("{}.json.tmp", task.id));
     let body = serde_json::to_string_pretty(task).map_err(|_| "无法序列化协同任务。".to_string())?;
     fs::write(&tmp, body).map_err(|_| "无法写入协同任务文件。".to_string())?;
-    if path.exists() {
-        let _ = fs::remove_file(&path);
-    }
+    // The rename replaces the previous file in one step; deleting it first would leave a window
+    // in which a crash loses the task record entirely.
     fs::rename(&tmp, &path).map_err(|_| "无法保存协同任务文件。".to_string())
 }
 
@@ -1471,6 +1476,15 @@ fn is_internal_collab_path(path: &str) -> bool {
         || norm == ".terminal-motion"
 }
 
+/// True when `git status --porcelain` output lists a change outside the app's own collab files.
+/// Lines are `XY path` with an ASCII status, so byte 3 is always the start of the path.
+fn has_real_changes(porcelain: &str) -> bool {
+    porcelain
+        .lines()
+        .filter_map(|l| l.get(3..))
+        .any(|path| !is_internal_collab_path(path))
+}
+
 pub async fn worker_diff(
     git_exe: Option<&str>,
     task_id: &str,
@@ -1511,11 +1525,7 @@ pub async fn worker_diff(
     let status_out = run_git(git_exe, &inspect_dir, &["status", "--porcelain"], false, env)
         .await
         .unwrap_or_default();
-    let dirty_lines: Vec<&str> = status_out
-        .lines()
-        .filter(|l| l.len() >= 4 && !is_internal_collab_path(&l[3..]))
-        .collect();
-    let dirty = !dirty_lines.is_empty();
+    let dirty = has_real_changes(&status_out);
 
     let commit_count = if is_worktree && !task.base_commit.is_empty() {
         let range = format!("{}..HEAD", task.base_commit);
@@ -1678,10 +1688,7 @@ async fn snapshot_worktree_if_dirty(
     env: Option<&HashMap<String, String>>,
 ) -> Result<bool, String> {
     let status = run_git(git_exe, worktree_path, &["status", "--porcelain"], false, env).await?;
-    let has_real_changes = status
-        .lines()
-        .any(|l| l.len() >= 4 && !is_internal_collab_path(&l[3..]));
-    if !has_real_changes {
+    if !has_real_changes(&status) {
         return Ok(false);
     }
     run_git(git_exe, worktree_path, &["add", "-A"], false, env).await?;
@@ -1768,10 +1775,7 @@ pub async fn merge_worker(
     }
 
     let main_status = run_git(git_exe, &repo_cwd, &["status", "--porcelain"], false, env).await?;
-    let main_dirty = main_status
-        .lines()
-        .any(|l| l.len() >= 4 && !is_internal_collab_path(&l[3..]));
-    if main_dirty {
+    if has_real_changes(&main_status) {
         return Err("主工作区存在未提交改动，请先提交或暂存后再合并 Worker 分支。".to_string());
     }
 
@@ -2083,20 +2087,28 @@ pub async fn delete_task(
     task_id: &str,
     env: Option<&HashMap<String, String>>,
 ) -> Result<(), String> {
+    // Validate the id before it is turned into any path.
+    let file = task_file_path(task_id)?;
+    let prompt_dir = prompts_dir(task_id);
     if let Ok(task) = load_task(task_id) {
         if !task.worktrees_cleaned {
             let _ = cleanup_worktrees(git_exe, task_id, env).await;
         }
+        // The record is app-written, but only ever remove the dir that matches this task exactly.
         let collab_dir = PathBuf::from(&task.collab_dir);
-        if collab_dir.exists() && collab_dir.to_string_lossy().contains(".terminal-motion") {
+        let is_task_collab_dir = collab_dir.file_name().is_some_and(|n| n == task_id)
+            && collab_dir
+                .parent()
+                .and_then(Path::parent)
+                .and_then(Path::file_name)
+                .is_some_and(|n| n == ".terminal-motion");
+        if is_task_collab_dir && collab_dir.exists() {
             let _ = fs::remove_dir_all(collab_dir);
         }
     }
-    let prompt_dir = prompts_dir(task_id);
     if prompt_dir.exists() {
         let _ = fs::remove_dir_all(prompt_dir);
     }
-    let file = task_file_path(task_id)?;
     if file.exists() {
         fs::remove_file(file).map_err(|_| "无法删除协同任务记录。".to_string())?;
     }
@@ -2132,6 +2144,25 @@ mod tests {
                 "{cli} args contain cmd metacharacters: {args:?}"
             );
         }
+    }
+
+    #[test]
+    fn porcelain_changes_keep_leading_space_and_cjk_names() {
+        // Unstaged edits start with a space, so byte 3 is the first byte of a multi-byte name.
+        assert!(has_real_changes(" M 中文.txt\n"));
+        assert!(has_real_changes(" M b\n?? c\n"));
+        assert!(has_real_changes("MM x\n"));
+        // Only the app's own collab files changed.
+        assert!(!has_real_changes("?? .terminal-motion/\n M .terminal-motion-report.md\n"));
+        assert!(!has_real_changes(""));
+    }
+
+    #[test]
+    fn task_paths_reject_traversal_ids() {
+        assert!(task_file_path("../tasks").is_err());
+        assert!(task_file_path("..\\..").is_err());
+        assert!(task_file_path("").is_err());
+        assert!(task_file_path("task-1234_abcd").is_ok());
     }
 
     #[test]
