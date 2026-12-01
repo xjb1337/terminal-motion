@@ -518,7 +518,8 @@ fn sanitize_notification_text(raw: &str, max_chars: usize) -> String {
 
 fn parse_hex_color(raw: &str) -> Option<Color> {
     let hex = raw.trim().strip_prefix('#')?;
-    if hex.len() != 6 {
+    // Byte slicing below is only valid when all six bytes are ASCII hex digits.
+    if hex.len() != 6 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
     }
     let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
@@ -1357,6 +1358,17 @@ mod tests {
         for safe in ["lib.rs", "README.md", "image.png", "data.json", "noext"] {
             assert!(!is_executable_like(Path::new(safe)), "{safe}");
         }
+    }
+
+    #[test]
+    fn hex_colors_reject_non_ascii_bytes_before_slicing() {
+        assert_eq!(parse_hex_color("#1a2b3c"), Some(Color(0x1a, 0x2b, 0x3c, 255)));
+        assert_eq!(parse_hex_color(" #FFFFFF\n"), Some(Color(255, 255, 255, 255)));
+        // Six bytes but not six characters: slicing on byte offsets would split the é.
+        assert_eq!(parse_hex_color("#a\u{e9}bcd"), None);
+        assert_eq!(parse_hex_color("#zzzzzz"), None);
+        assert_eq!(parse_hex_color("1a2b3c"), None);
+        assert_eq!(parse_hex_color("#1a2b3cdd"), None);
     }
 
     #[test]

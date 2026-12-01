@@ -220,29 +220,33 @@ fn release_session_resources(entry: SessionEntry) {
 }
 
 /// Decodes valid UTF-8 prefix from `pending`, retaining incomplete trailing multi-byte sequence.
+/// Invalid sequences are replaced with U+FFFD. Iterative on purpose: binary output can make every
+/// byte invalid, and recursing once per byte would exhaust the reader thread's stack.
 pub fn drain_utf8_chunk(pending: &mut Vec<u8>) -> String {
-    match std::str::from_utf8(pending) {
-        Ok(valid) => {
-            let s = valid.to_string();
-            pending.clear();
-            s
-        }
-        Err(err) => {
-            let valid_up_to = err.valid_up_to();
-            let mut out = String::new();
-            if valid_up_to > 0 {
-                out.push_str(std::str::from_utf8(&pending[..valid_up_to]).unwrap_or_default());
-                pending.drain(..valid_up_to);
+    let mut out = String::new();
+    loop {
+        match std::str::from_utf8(pending) {
+            Ok(valid) => {
+                out.push_str(valid);
+                pending.clear();
+                return out;
             }
-            if let Some(error_len) = err.error_len() {
-                out.push('\u{FFFD}');
-                let drop_len = error_len.min(pending.len());
-                pending.drain(..drop_len);
-                if !pending.is_empty() {
-                    out.push_str(&drain_utf8_chunk(pending));
+            Err(err) => {
+                let valid_up_to = err.valid_up_to();
+                if valid_up_to > 0 {
+                    out.push_str(std::str::from_utf8(&pending[..valid_up_to]).unwrap_or_default());
+                    pending.drain(..valid_up_to);
+                }
+                match err.error_len() {
+                    Some(error_len) => {
+                        out.push('\u{FFFD}');
+                        let drop_len = error_len.min(pending.len());
+                        pending.drain(..drop_len);
+                    }
+                    // Incomplete trailing sequence: keep it for the next chunk.
+                    None => return out,
                 }
             }
-            out
         }
     }
 }
@@ -608,9 +612,14 @@ impl SessionManager {
                 Err(_) => -1,
             };
 
+            // A closed session's reader can outlive its map entry, and the renderer may have reused
+            // the id for a new session meanwhile: only remove the entry this reader created.
             let removed = {
                 let mut map = sessions_ref.lock().unwrap();
-                map.remove(&id)
+                match map.get(&id) {
+                    Some(entry) if Arc::ptr_eq(&entry.flow, &flow) => map.remove(&id),
+                    _ => None,
+                }
             };
             if let Some(entry) = removed {
                 entry.flow.mark_closed();
@@ -721,6 +730,26 @@ mod tests {
         let second = drain_utf8_chunk(&mut pending);
         assert_eq!(second, "文测试");
         assert!(pending.is_empty());
+    }
+
+    #[test]
+    fn drains_fully_invalid_chunk_without_recursing() {
+        // A full read buffer of stray continuation bytes must not overflow the reader stack.
+        let mut pending = vec![0x80u8; 8192];
+        let text = drain_utf8_chunk(&mut pending);
+        assert_eq!(text.chars().count(), 8192);
+        assert!(text.chars().all(|c| c == '\u{FFFD}'));
+        assert!(pending.is_empty());
+
+        // Invalid bytes interleaved with valid text keep the text and one U+FFFD per bad byte.
+        let mut mixed = b"a\xFFb\xFEc".to_vec();
+        assert_eq!(drain_utf8_chunk(&mut mixed), "a\u{FFFD}b\u{FFFD}c");
+        assert!(mixed.is_empty());
+
+        // An invalid byte followed by an incomplete sequence: replace the former, keep the latter.
+        let mut tail = b"\xFF\xe4\xb8".to_vec();
+        assert_eq!(drain_utf8_chunk(&mut tail), "\u{FFFD}");
+        assert_eq!(tail, b"\xe4\xb8");
     }
 
     #[test]
