@@ -90,6 +90,8 @@
   let pollTimer = null;
   let pollingInFlight = false;
   let inspectingMemberId = '';
+  // Monotonic token so a slow diff response never lands in a dialog that now shows another member.
+  let inspectSeq = 0;
   let reworkMemberId = '';
   let createProjectCwd = '';
   let resizeObserver = null;
@@ -492,7 +494,7 @@
       upsertTask(res.task);
       renderAll();
       if (res.warnings?.length) {
-        api.toast(res.warnings[0], { tone: 'warn' });
+        api.toast(res.warnings[0], { tone: 'warning' });
       }
       for (let i = 0; i < res.launches.length; i++) {
         await launchMemberSpec(res.task.id, res.launches[i], i === 0);
@@ -710,9 +712,16 @@
   async function openInspectDialog(task, memberId, defaultTab = 'report') {
     const member = getMember(task, memberId);
     if (!member) return;
+    const seq = ++inspectSeq;
     inspectingMemberId = memberId;
     const dialog = $id('collab-inspect-dialog');
     if (!dialog) return;
+    // Whatever is shown when this request settles must still be the member it was made for.
+    const isStale = () =>
+      seq !== inspectSeq
+      || !dialog.open
+      || inspectingMemberId !== memberId
+      || activeTask()?.id !== task.id;
 
     $id('collab-inspect-title').textContent = `${member.name} · ${member.subtaskTitle || member.role || cliMeta(member.cliId).name}`;
     $id('collab-inspect-meta').textContent = member.branchName
@@ -732,6 +741,7 @@
 
     try {
       const info = await window.motion.collab.workerDiff(task.id, memberId);
+      if (isStale()) return;
       $id('collab-inspect-report').textContent = info.reportContent?.trim()
         ? info.reportContent
         : '该 Worker 尚未写入交付报告文件。';
@@ -766,6 +776,7 @@
 
       renderColoredDiff($id('collab-inspect-diff'), info.diff);
     } catch (err) {
+      if (isStale()) return;
       $id('collab-inspect-diff').textContent = typeof err === 'string' ? err : '读取 Diff 失败。';
     }
   }
@@ -825,7 +836,7 @@
     if (member.status === 'ready') return STATUS_META.ready;
     if (session && !session.disposed && !session.ended) {
       if (session.agentState === 'attention') return { label: '需关注', tone: 'warn' };
-      if (session.agentState === 'waiting') return { label: '待输入', tone: 'info' };
+      if (session.agentState === 'idle') return { label: '待输入', tone: 'info' };
       if (member.status === 'rework') return STATUS_META.rework;
       return { label: '运行中', tone: 'running' };
     }
@@ -951,9 +962,13 @@
             doneBtn.className = 'button ghost mini';
             doneBtn.textContent = '标为就绪';
             doneBtn.addEventListener('click', async () => {
-              const updated = await window.motion.collab.markMember(task.id, member.id, 'ready');
-              upsertTask(updated);
-              renderAll();
+              try {
+                const updated = await window.motion.collab.markMember(task.id, member.id, 'ready');
+                upsertTask(updated);
+                renderAll();
+              } catch (err) {
+                api.toast(typeof err === 'string' ? err : '标记失败。', { tone: 'error' });
+              }
             });
             actions.append(doneBtn);
           }
@@ -998,9 +1013,13 @@
       manualBtn.className = 'button ghost compact';
       manualBtn.textContent = '手动编辑子任务';
       manualBtn.addEventListener('click', async () => {
-        const updated = await window.motion.collab.markMember(task.id, 'leader', 'ready');
-        upsertTask(updated);
-        renderAll();
+        try {
+          const updated = await window.motion.collab.markMember(task.id, 'leader', 'ready');
+          upsertTask(updated);
+          renderAll();
+        } catch (err) {
+          api.toast(typeof err === 'string' ? err : '操作失败。', { tone: 'error' });
+        }
       });
 
       row.append(syncBtn, manualBtn);
@@ -1019,7 +1038,11 @@
       addBtn.className = 'button ghost mini';
       addBtn.textContent = '+ 子任务';
       addBtn.addEventListener('click', () => {
-        const n = draft.workers.length + 1;
+        // Ids must stay unique: after removing a worker, `length + 1` can collide with an
+        // existing one (shared worktree, branch and report paths).
+        const used = new Set(draft.workers.map((w) => w.id));
+        let n = draft.workers.length + 1;
+        while (used.has(`worker-${n}`)) n++;
         draft.workers.push({
           id: `worker-${n}`,
           name: `Worker ${n}`,
@@ -1135,7 +1158,11 @@
       saveBtn.type = 'button';
       saveBtn.className = 'button secondary compact';
       saveBtn.textContent = '保存修改';
-      saveBtn.addEventListener('click', () => savePlanDraft(task));
+      saveBtn.addEventListener('click', () => {
+        savePlanDraft(task).catch((err) => {
+          api.toast(typeof err === 'string' ? err : '保存计划失败。', { tone: 'error' });
+        });
+      });
 
       const dispatchBtn = document.createElement('button');
       dispatchBtn.type = 'button';
