@@ -518,9 +518,12 @@
         continue;
       }
 
-      // Fenced code block
-      const fenceMatch = line.match(/^\s*(`{3,}|~{3,})\s*([A-Za-z0-9_+#.-]*)\s*$/);
-      if (fenceMatch) {
+      // Fenced code block. The info string may carry metadata (```ts title="a.ts" ```), so only
+      // its first token is taken as the language; as in CommonMark a backtick fence's info
+      // string must not itself contain a backtick.
+      const fenceMatch = line.match(/^\s*(`{3,}|~{3,})[ \t]*([A-Za-z0-9_+#.-]*)/);
+      const infoRest = fenceMatch ? line.slice(fenceMatch[0].length) : '';
+      if (fenceMatch && (fenceMatch[1][0] === '~' || !infoRest.includes('`'))) {
         const fenceChar = fenceMatch[1][0];
         const fenceLen = fenceMatch[1].length;
         const lang = fenceMatch[2] || '';
@@ -714,15 +717,20 @@
       const paraLines = [];
       while (i < lines.length) {
         const cur = lines[i];
-        if (
+        const endsParagraph =
           !cur.trim()
           || /^\s*(#{1,6}\s+|>\s?|[-*+]\s+|\d+\.\s+|(`{3,}|~{3,})|\$\$|\\\[|(?:[-*_]\s*){3,}$)/.test(cur)
-          || (cur.includes('|') && i + 1 < lines.length && isTableSeparator(lines[i + 1]))
-        ) {
+          || (cur.includes('|') && i + 1 < lines.length && isTableSeparator(lines[i + 1]));
+        // The first line is always consumed: a line that merely looks like a block marker but
+        // is not claimed by any rule above (e.g. a bare `#`) must not stall the outer loop.
+        if (endsParagraph && paraLines.length > 0) {
           break;
         }
         paraLines.push(cur);
         i++;
+        if (endsParagraph) {
+          break;
+        }
       }
       const p = document.createElement('p');
       paraLines.forEach((pl, idx) => {

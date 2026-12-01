@@ -142,6 +142,8 @@ function showFontPreview() {
 const AnswerReaderController = (() => {
   let readerOpen = false;
   let readerSession = null;
+  // Monotonic token for openLatest / openHistoryLatest loads, so stale responses are dropped.
+  let loadSeq = 0;
   let readerRawText = '';
   let readerRawMode = false;
   let readerSourceKind = 'selection';
@@ -272,6 +274,8 @@ const AnswerReaderController = (() => {
   }
 
   function close({ restoreFocus = true } = {}) {
+    // Also cancels loads still in flight for a reader that has not opened yet.
+    loadSeq++;
     if (!readerOpen) return;
     readerOpen = false;
     clearTimeout(copyTimer);
@@ -296,8 +300,13 @@ const AnswerReaderController = (() => {
 
   async function openLatest(session) {
     if (!session || session.disposed) return;
+    const seq = ++loadSeq;
     const cli = getCliById(session.target);
     const supportsTranscript = ['codex', 'claude', 'pi', 'antigravity'].includes(session.target);
+
+    // The transcript read is async: by the time it settles the user may have switched tabs,
+    // closed the reader or moved to another view, and stale content must not replace theirs.
+    const isStale = () => seq !== loadSeq || session.disposed || session !== active;
 
     if (supportsTranscript && typeof window.motion?.latestAnswer === 'function') {
       try {
@@ -309,7 +318,8 @@ const AnswerReaderController = (() => {
           startedAtMs: session.startedAtMs || Date.now(),
           mode: session.mode || null,
         });
-        if (res?.content && !session.disposed) {
+        if (isStale()) return;
+        if (res?.content) {
           open(session, res.content, {
             title: `${res.cliName || cli?.name || session.title} · 最近完整回答`,
             sourceLabel: '原文日志',
@@ -318,6 +328,7 @@ const AnswerReaderController = (() => {
           return;
         }
       } catch {
+        if (isStale()) return;
         // Fall through to terminal buffer extraction
       }
     }
@@ -336,8 +347,11 @@ const AnswerReaderController = (() => {
 
   async function openHistoryLatest(conv) {
     if (!conv || !conv.id) return;
+    const seq = ++loadSeq;
     const cli = getCliById(conv.cliId);
     const cliName = cli?.name || conv.cliId || '历史对话';
+    // Another history pick or a closed reader invalidates this load (see openLatest).
+    const isStale = () => seq !== loadSeq;
     if (typeof window.motion?.latestAnswer === 'function') {
       try {
         const res = await window.motion.latestAnswer({
@@ -348,6 +362,7 @@ const AnswerReaderController = (() => {
           startedAtMs: conv.updatedAt || Date.now(),
           mode: 'resume',
         });
+        if (isStale()) return;
         if (res?.content) {
           open(null, res.content, {
             title: `${res.cliName || cliName} · ${conv.title || '最近完整回答'}`,
@@ -357,6 +372,7 @@ const AnswerReaderController = (() => {
           return;
         }
       } catch {
+        if (isStale()) return;
         // Fall through to local extracted digest
       }
     }
