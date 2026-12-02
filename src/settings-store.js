@@ -1,5 +1,5 @@
 (() => {
-  const SCHEMA_VERSION = 1;
+  const SCHEMA_VERSION = 2;
   const STORE_LS_KEY = 'motion-settings-v1';
   const CLI_IDS = ['pi', 'antigravity', 'claude', 'codex', 'gemini', 'opencode'];
 
@@ -9,7 +9,7 @@
     material: 'acrylic',
     bgOpacity: 78,
     tabLayout: 'top',
-    terminalFont: 'Cascadia Mono',
+    terminalFont: 'OpenMono',
     customFont: '',
     fontSize: 14,
     lineHeight: 'normal',
@@ -95,6 +95,20 @@
     return clean;
   }
 
+  function migrateSchema(raw) {
+    const src = raw && typeof raw === 'object' ? { ...raw } : {};
+    const prevVersion = Number(src.schemaVersion || 0);
+    if (prevVersion < 2) {
+      // Upgrade users who were still on the previous default font to bundled OpenMono.
+      const prevFont = typeof src.terminalFont === 'string' ? src.terminalFont.trim() : '';
+      const prevCustom = typeof src.customFont === 'string' ? src.customFont.trim() : '';
+      if ((!prevFont || prevFont === 'Cascadia Mono') && !prevCustom) {
+        src.terminalFont = 'OpenMono';
+      }
+    }
+    return src;
+  }
+
   function sanitize(raw) {
     const src = raw && typeof raw === 'object' ? raw : {};
     const numOpacity = Number(src.bgOpacity);
@@ -138,9 +152,9 @@
     const legacy = readLegacyValues();
     if (saved && typeof saved === 'object') {
       // Keep legacy keys in sync if user changed older controls
-      return sanitize({ ...legacy, ...saved });
+      return sanitize(migrateSchema({ ...legacy, ...saved }));
     }
-    return sanitize(legacy);
+    return sanitize(migrateSchema(legacy));
   }
 
   let state = loadInitial();
@@ -267,8 +281,10 @@
     try {
       const disk = await window.motion.readSettings();
       if (disk && typeof disk === 'object' && !Array.isArray(disk)) {
-        state = sanitize({ ...state, ...disk });
+        const needsSchemaWrite = Number(disk.schemaVersion || 0) < SCHEMA_VERSION;
+        state = sanitize(migrateSchema({ ...state, ...disk }));
         mirrorToLegacyKeys(state);
+        if (needsSchemaWrite) scheduleDiskSync(true);
         emit(Object.keys(state));
         return true;
       }
