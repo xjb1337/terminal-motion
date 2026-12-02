@@ -733,6 +733,9 @@
     <button type="button" class="popover-item" role="menuitem" data-project-action="new-shell">
       <span class="popover-item-left"><span class="menu-item-icon" data-ui-icon="terminal" data-size="13"></span><span>新建默认终端</span></span>
     </button>
+    <button type="button" class="popover-item" role="menuitem" data-project-action="switch-branch">
+      <span class="popover-item-left"><span class="menu-item-icon" data-ui-icon="branch" data-size="13"></span><span>切换 Git 分支…</span></span>
+    </button>
     <button type="button" class="popover-item" role="menuitem" data-project-action="open-explorer">
       <span class="popover-item-left"><span class="menu-item-icon" data-ui-icon="folderOpen" data-size="13"></span><span>在资源管理器打开</span></span>
     </button>
@@ -997,17 +1000,26 @@
   <dialog id="command-palette" class="palette-dialog" closedby="any" aria-label="命令面板">
     <div class="palette-box">
       <div class="palette-header">
-        <span class="palette-glyph" data-ui-icon="search" data-size="15"></span>
-        <input type="text" id="palette-input" class="palette-input" role="combobox" aria-controls="palette-list" aria-autocomplete="list" aria-expanded="false" placeholder="搜索项目、对话、CLI、主题或输入 > @ # 筛选…" autocomplete="off" spellcheck="false" aria-label="搜索命令">
+        <button type="button" id="palette-subview-crumb" class="palette-crumb" hidden>
+          <span data-ui-icon="chevronLeft" data-size="13"></span>
+          <span id="palette-subview-title" class="palette-crumb-title"></span>
+          <span id="palette-subview-sub" class="palette-crumb-sub mono" hidden></span>
+        </button>
+        <span id="palette-search-glyph" class="palette-glyph" data-ui-icon="search" data-size="15"></span>
+        <input type="text" id="palette-input" class="palette-input" role="combobox" aria-controls="palette-list" aria-autocomplete="list" aria-expanded="false" placeholder="搜索命令、项目、对话、CLI 或主题…" autocomplete="off" spellcheck="false" aria-label="搜索命令">
         <button type="button" id="palette-close" class="icon-btn compact" aria-label="关闭命令面板">
           <span data-ui-icon="close" data-size="13"></span>
         </button>
       </div>
+      <div id="palette-tabs" class="palette-tabs" role="tablist" aria-label="命令分类"></div>
+      <div id="palette-banner" class="palette-banner" role="status" hidden></div>
       <div id="palette-list" class="palette-list" role="listbox" aria-label="命令列表"></div>
-      <div class="palette-footer">
+      <div id="palette-footer" class="palette-footer">
         <span><kbd class="keycap">↑↓</kbd> 选择</span>
         <span><kbd class="keycap">Enter</kbd> 执行</span>
-        <span><kbd class="keycap">Esc</kbd> 关闭</span>
+        <span data-footer-scope="root"><kbd class="keycap">Tab</kbd> 分类</span>
+        <span data-footer-scope="subview" hidden><kbd class="keycap">Backspace</kbd> 返回</span>
+        <span><kbd class="keycap">Esc</kbd> <span id="palette-esc-label">关闭</span></span>
       </div>
     </div>
   </dialog>

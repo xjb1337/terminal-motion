@@ -379,6 +379,10 @@ async function chooseLaunch(target, cwd, defaults = {}) {
         gitBranches[normalizeKey(cwd)] = gitBranches[cwd] = switched;
         syncProjectHeaders();
         renderProjectTree();
+        window.WorkspaceDrawer?.onContextChanged?.();
+        if (window.WorkspaceDrawer?.isOpen?.()) {
+          window.WorkspaceDrawer.refresh?.({ silent: true });
+        }
       }
       choice = isCliTarget ? { model, effort: strength, extraArgs } : {};
       if (isCliTarget) {
@@ -838,7 +842,14 @@ function initWorkspaceUI() {
 
   $('create-project').onclick = () => openProjectDialog('init');
   $('clone-project').onclick = () => openProjectDialog('clone');
-  $('branch-picker').onclick = () => chooseLaunch(null, activeProject || homeDir);
+  $('branch-picker').onclick = () => {
+    const cwd = activeProject || homeDir;
+    if (typeof window.openBranchPicker === 'function') {
+      window.openBranchPicker(cwd);
+    } else {
+      chooseLaunch(null, cwd);
+    }
+  };
   $('settings-parent').onclick = async () => {
     try {
       const current = window.MotionSettings?.get?.('projectParent') || homeDir;

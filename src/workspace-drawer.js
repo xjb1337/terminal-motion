@@ -840,11 +840,15 @@
       const branch = changesRoot === currentRoot && changesData?.ok && changesData?.isGitRepo
         ? (changesData.branch || '')
         : '';
+      rootBranchEl.replaceChildren();
       if (branch) {
-        rootBranchEl.textContent = branch;
+        rootBranchEl.append(makeIcon('branch', 11), document.createTextNode(branch));
+        rootBranchEl.title = `当前分支：${branch}（点击切换）`;
+        rootBranchEl.setAttribute('aria-label', `切换 Git 分支（当前 ${branch}）`);
         rootBranchEl.hidden = false;
       } else {
-        rootBranchEl.textContent = '';
+        rootBranchEl.title = '';
+        rootBranchEl.removeAttribute('aria-label');
         rootBranchEl.hidden = true;
       }
     }
@@ -957,9 +961,13 @@
     rootNameEl = document.createElement('span');
     rootNameEl.className = 'wd-root-name';
     rootNameEl.textContent = '未选择工作区';
-    rootBranchEl = document.createElement('span');
-    rootBranchEl.className = 'branch-badge';
+    rootBranchEl = document.createElement('button');
+    rootBranchEl.type = 'button';
+    rootBranchEl.className = 'branch-badge branch-badge-btn';
     rootBranchEl.hidden = true;
+    rootBranchEl.addEventListener('click', () => {
+      if (currentRoot) api.onSwitchBranch?.(currentRoot);
+    });
     rootBar.append(rootIcon, rootNameEl, rootBranchEl);
 
     searchWrapEl = document.createElement('div');

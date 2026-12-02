@@ -468,6 +468,9 @@ function ensureProjectContextMenuBound() {
     if (action === 'new-shell') {
       setActiveProject(project.path);
       openDefaultShell(project.path);
+    } else if (action === 'switch-branch') {
+      setActiveProject(project.path);
+      openBranchPicker(project.path);
     } else if (action === 'open-explorer') {
       const res = await window.motion?.openDirInExplorer?.(project.path);
       if (res && !res.ok) showMotionToast(res.error || '打开目录失败', { tone: 'error' });
@@ -1319,9 +1322,18 @@ function renderProjectTree() {
     }
 
     if (branch) {
-      const branchBadge = document.createElement('span');
-      branchBadge.className = 'branch-badge';
+      const branchBadge = document.createElement('button');
+      branchBadge.type = 'button';
+      branchBadge.className = 'branch-badge branch-badge-btn';
+      branchBadge.title = `当前分支：${branch}（点击切换）`;
+      branchBadge.setAttribute('aria-label', `切换 ${projectName} 的 Git 分支（当前 ${branch}）`);
       renderBranchContent(branchBadge, branch);
+      branchBadge.addEventListener('click', (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        setActiveProject(project.path);
+        openBranchPicker(project.path);
+      });
       row.append(branchBadge);
     }
 
@@ -3578,507 +3590,863 @@ new ResizeObserver(() => {
 }).observe($('terminals'));
 
 /* Command Palette */
-const commandPalette = createCommandPalette({
-  dialog: $('command-palette'),
-  input: $('palette-input'),
-  list: $('palette-list'),
-  closeBtn: $('palette-close'),
-  onClose: ({ executed }) => {
-    if (!executed && !$('terminal').hidden) active?.terminal.focus();
-  },
-  getItems: (query) => {
-    const items = [];
+function getCurrentThemeLabel() {
+  if (selectedThemeId === 'system') return '跟随系统';
+  return TERMINAL_THEMES.find((t) => t.id === selectedThemeId)?.name || selectedThemeId;
+}
 
-    if (sessions.size > 0) {
-      for (const session of sessions.values()) {
-        const cli = getCliById(session.target);
-        const stateText = AGENT_STATE_LABELS[session.agentState] || (session.ended ? '已退出' : '运行中');
-        items.push({
-          id: `tab:${session.id}`,
-          kind: 'session',
-          group: '已打开标签',
-          label: session.title,
-          sub: `${stateText} · ${shortDirName(session.cwd)}`,
-          brand: session.target,
-          shellId: session.shellId || '',
-          color: cli?.color,
-          keywords: `tab session switch open ${session.title} ${session.cwd} ${session.target}`,
-          run: () => {
-            setView('terminal');
-            selectSession(session);
+function persistThemeChoice(themeId) {
+  selectedThemeId = themeId;
+  if (window.MotionSettings) window.MotionSettings.set({ theme: themeId });
+  else localStorage.setItem('motion-theme', themeId);
+  applyAppearance();
+}
+
+function createThemePickerSubview() {
+  let savedThemeId = selectedThemeId;
+  const items = [
+    {
+      id: 'theme:system',
+      themeId: 'system',
+      label: '跟随系统',
+      sub: selectedThemeId === 'system' ? '当前主题' : '自动适配浅色 / 深色',
+      icon: 'monitor',
+      active: selectedThemeId === 'system',
+      keywords: 'theme system auto light dark 跟随系统 自动',
+    },
+    ...TERMINAL_THEMES.map((theme) => ({
+      id: `theme:${theme.id}`,
+      themeId: theme.id,
+      label: theme.name,
+      sub: selectedThemeId === theme.id ? '当前主题' : (theme.mode === 'light' ? '浅色' : '深色'),
+      icon: theme.mode === 'light' ? 'sun' : 'moon',
+      color: theme.accent,
+      active: selectedThemeId === theme.id,
+      keywords: `theme color ${theme.id} ${theme.name} ${theme.mode || ''}`,
+    })),
+  ];
+
+  return {
+    id: 'subview:themes',
+    title: '切换终端主题',
+    placeholder: '搜索终端主题（上下键实时预览）…',
+    emptyText: '没有匹配的主题',
+    items,
+    onHighlight: (item) => {
+      if (!item?.themeId || item.themeId === selectedThemeId) return;
+      selectedThemeId = item.themeId;
+      applyAppearance();
+    },
+    onSelect: (item) => {
+      if (!item?.themeId) return false;
+      persistThemeChoice(item.themeId);
+      savedThemeId = item.themeId;
+      showMotionToast(`已切换主题：${item.label}`, { tone: 'info', duration: 1800 });
+      return true;
+    },
+    onCancel: () => {
+      if (selectedThemeId !== savedThemeId) {
+        selectedThemeId = savedThemeId;
+        applyAppearance();
+      }
+    },
+  };
+}
+
+function createBranchPickerSubview(targetCwd) {
+  const cwd = targetCwd || active?.cwd || activeProject || homeDir;
+  let pendingConfirmRef = null;
+
+  const countRunningInCwd = () => [...sessions.values()].filter(
+    (s) => !s.ended && !s.disposed && normalizeKey(s.cwd) === normalizeKey(cwd),
+  ).length;
+
+  return {
+    id: `subview:branches:${normalizeKey(cwd)}`,
+    title: '切换 Git 分支',
+    subtitle: shortDirName(cwd),
+    placeholder: '搜索本地或远端分支…',
+    loadingText: '正在读取 Git 分支…',
+    emptyText: '没有匹配的分支',
+    loadItems: async () => {
+      try {
+        const info = await workspaceAction('branches', { cwd });
+        const list = [];
+        const localNames = Array.isArray(info?.local) ? info.local : [];
+        const remoteNames = Array.isArray(info?.remote) ? info.remote : [];
+        const current = info?.current || '';
+
+        if (current && !localNames.includes(current)) {
+          list.push({
+            id: `branch:local:${current}`,
+            group: '本地分支',
+            label: current,
+            sub: '当前分支',
+            icon: 'branch',
+            active: true,
+            isCurrent: true,
+            refSpec: `local:${current}`,
+            keywords: `branch local current ${current}`,
+          });
+        }
+
+        for (const name of localNames) {
+          const isCurrent = Boolean(current && name === current);
+          list.push({
+            id: `branch:local:${name}`,
+            group: '本地分支',
+            label: name,
+            sub: isCurrent ? '当前分支' : '本地',
+            icon: 'branch',
+            active: isCurrent,
+            isCurrent,
+            refSpec: `local:${name}`,
+            keywords: `branch local ${name}`,
+          });
+        }
+
+        for (const name of remoteNames) {
+          const shortName = name.slice(name.indexOf('/') + 1);
+          if (localNames.includes(shortName)) continue;
+          list.push({
+            id: `branch:remote:${name}`,
+            group: '远端跟踪分支',
+            label: name,
+            sub: '远端跟踪',
+            icon: 'branch',
+            active: false,
+            isCurrent: false,
+            refSpec: `remote:${name}`,
+            keywords: `branch remote track ${name} ${shortName}`,
+          });
+        }
+
+        return list;
+      } catch (err) {
+        const msg = err?.message || '读取分支失败';
+        if (/not a git repository/i.test(msg)) {
+          throw new Error(`「${shortDirName(cwd)}」不是 Git 仓库`);
+        }
+        throw err;
+      }
+    },
+    onInputChange: () => {
+      pendingConfirmRef = null;
+    },
+    onSelect: async (item, ctx) => {
+      if (!item?.refSpec) return false;
+      if (item.isCurrent) {
+        showMotionToast(`当前已在分支 ${item.label}`, { tone: 'info', duration: 1600 });
+        return true;
+      }
+      const runningCount = countRunningInCwd();
+      if (runningCount > 0 && pendingConfirmRef !== item.refSpec) {
+        pendingConfirmRef = item.refSpec;
+        return {
+          keepOpen: true,
+          banner: {
+            tone: 'warning',
+            text: `当前目录有 ${runningCount} 个运行中会话，再次按 Enter 或点击「${item.label}」确认切换。`,
           },
-        });
+        };
       }
-    }
-
-    for (const cli of catalog) {
-      if (cli.installed) {
-        items.push({
-          id: `cli-new:${cli.id}`,
-          kind: 'command',
-          group: '启动 AI CLI',
-          label: `新建 ${cli.name} 对话`,
-          sub: shortDirName(activeProject || homeDir),
-          brand: cli.id,
-          color: cli.color,
-          keywords: `run launch cli ${cli.id} ${cli.command}`,
-          run: () => openSession(cli.id, cli.name, { cwd: activeProject || homeDir }),
-        });
-        items.push({
-          id: `cli-cont:${cli.id}`,
-          kind: 'command',
-          group: '启动 AI CLI',
-          label: `续聊上次 ${cli.name}`,
-          sub: `${cli.command} continue`,
-          brand: cli.id,
-          color: cli.color,
-          keywords: `continue resume ${cli.id} ${cli.command}`,
-          run: () => openSession(cli.id, `${cli.name} · 续聊`, { cwd: activeProject || homeDir, mode: 'continue' }),
-        });
+      ctx.setBanner({ tone: 'info', text: `正在切换到 ${item.label}…` });
+      try {
+        const switched = await workspaceAction('switch', { cwd, ref: item.refSpec });
+        const nextBranch = switched || item.label;
+        gitBranches[normalizeKey(cwd)] = gitBranches[cwd] = nextBranch;
+        syncProjectHeaders();
+        renderProjectTree();
+        window.WorkspaceDrawer?.onContextChanged?.();
+        if (window.WorkspaceDrawer?.isOpen?.()) {
+          window.WorkspaceDrawer.refresh?.({ silent: true });
+        }
+        showMotionToast(`已切换到分支 ${nextBranch}`, { tone: 'success', duration: 2000 });
+        return true;
+      } catch (err) {
+        pendingConfirmRef = null;
+        return {
+          keepOpen: true,
+          banner: { tone: 'error', text: err?.message || '切换分支失败' },
+        };
       }
-    }
+    },
+  };
+}
 
-    for (const project of getAllProjects()) {
-      const branch = getGitBranch(project.path);
+function buildPaletteSessionItems() {
+  const items = [];
+  if (sessions.size > 0) {
+    for (const session of sessions.values()) {
+      const cli = getCliById(session.target);
+      const stateText = AGENT_STATE_LABELS[session.agentState] || (session.ended ? '已退出' : '运行中');
       items.push({
-        id: `project:${project.key}`,
-        kind: 'project',
-        group: '切换项目',
-        label: shortDirName(project.path),
-        sub: branch ? `${branch} · ${project.path}` : project.path,
-        icon: 'folder',
-        keywords: `project folder dir ${project.path} ${branch}`,
-        run: () => showProject(project.path),
-      });
-    }
-
-    for (const conv of query ? historyConversations : historyConversations.slice(0, 15)) {
-      const cli = getCliById(conv.cliId);
-      const shortSum = conv.summary ? (conv.summary.length > 36 ? `${conv.summary.slice(0, 36)}…` : conv.summary) : '';
-      const subParts = [cli?.name || conv.cliId];
-      if (conv.cwd) subParts.push(shortDirName(conv.cwd));
-      if (shortSum) subParts.push(shortSum);
-      items.push({
-        id: `history:${conv.cliId}:${conv.id}`,
-        kind: 'project',
-        group: '恢复历史对话',
-        label: conv.title,
-        sub: subParts.join(' · '),
-        brand: conv.cliId || 'shell',
+        id: `tab:${session.id}`,
+        kind: 'session',
+        group: '已打开标签',
+        label: session.title,
+        sub: `${stateText} · ${shortDirName(session.cwd)}`,
+        brand: session.target,
+        shellId: session.shellId || '',
         color: cli?.color,
-        keywords: `history resume conversation ${conv.cliId} ${conv.cwd} ${conv.summary || ''} ${conv.firstPrompt || ''} ${conv.lastReply || ''}`,
-        run: () => resumeHistoryConversation(conv, conv.cwd || activeProject || homeDir),
+        active: session === active,
+        keywords: `tab session switch open ${session.title} ${session.cwd} ${session.target}`,
+        run: () => {
+          setView('terminal');
+          selectSession(session);
+        },
       });
     }
+  }
+  return items;
+}
 
-    const shells = availableShells.length ? availableShells : [{ id: 'powershell', label: 'PowerShell', shortLabel: 'PS' }];
-    for (const shell of shells) {
+function buildPaletteLaunchItems() {
+  const items = [];
+  const cwd = activeProject || homeDir;
+  for (const cli of catalog) {
+    if (cli.installed) {
       items.push({
-        id: `shell:${shell.id}`,
-        kind: 'command',
-        group: '新建 Shell',
-        label: `新建 ${shell.label}`,
-        sub: shortDirName(activeProject || homeDir),
-        shortcut: shell.id === getPreferredShellId?.() ? 'Ctrl⇧T' : undefined,
-        brand: 'shell',
-        shellId: shell.id,
-        keywords: `shell terminal ${shell.id} ${shell.shortLabel}`,
-        run: () => openSession('shell', shell.label, { shellId: shell.id, cwd: activeProject || homeDir }),
+        id: `cli-new:${cli.id}`,
+        kind: 'launch',
+        group: '启动 AI CLI',
+        label: `新建 ${cli.name} 对话`,
+        sub: shortDirName(cwd),
+        brand: cli.id,
+        color: cli.color,
+        keywords: `run launch cli ${cli.id} ${cli.command}`,
+        run: () => openSession(cli.id, cli.name, { cwd }),
+      });
+      items.push({
+        id: `cli-cont:${cli.id}`,
+        kind: 'launch',
+        group: '启动 AI CLI',
+        label: `续聊上次 ${cli.name}`,
+        sub: `${cli.command} continue`,
+        brand: cli.id,
+        color: cli.color,
+        keywords: `continue resume ${cli.id} ${cli.command}`,
+        run: () => openSession(cli.id, `${cli.name} · 续聊`, { cwd, mode: 'continue' }),
       });
     }
-
+  }
+  const shells = availableShells.length ? availableShells : [{ id: 'powershell', label: 'PowerShell', shortLabel: 'PS' }];
+  for (const shell of shells) {
     items.push({
+      id: `shell:${shell.id}`,
+      kind: 'launch',
+      group: '新建 Shell',
+      label: `新建 ${shell.label}`,
+      sub: shortDirName(cwd),
+      shortcut: shell.id === getPreferredShellId?.() ? 'Ctrl⇧T' : undefined,
+      brand: 'shell',
+      shellId: shell.id,
+      keywords: `shell terminal ${shell.id} ${shell.shortLabel}`,
+      run: () => openSession('shell', shell.label, { shellId: shell.id, cwd }),
+    });
+  }
+  return items;
+}
+
+function buildPaletteProjectItems() {
+  const items = [];
+  for (const project of getAllProjects()) {
+    const branch = getGitBranch(project.path);
+    items.push({
+      id: `project:${project.key}`,
+      kind: 'project',
+      group: '切换项目',
+      label: shortDirName(project.path),
+      sub: branch ? `${branch} · ${project.path}` : project.path,
+      icon: 'folder',
+      active: Boolean(activeProject && normalizeKey(activeProject) === project.key),
+      keywords: `project folder dir ${project.path} ${branch}`,
+      run: () => showProject(project.path),
+    });
+  }
+  return items;
+}
+
+function buildPaletteHistoryItems(limit = 20) {
+  const items = [];
+  const source = Number.isFinite(limit) ? historyConversations.slice(0, limit) : historyConversations;
+  for (const conv of source) {
+    const cli = getCliById(conv.cliId);
+    const shortSum = conv.summary ? (conv.summary.length > 36 ? `${conv.summary.slice(0, 36)}…` : conv.summary) : '';
+    const subParts = [cli?.name || conv.cliId];
+    if (conv.cwd) subParts.push(shortDirName(conv.cwd));
+    if (shortSum) subParts.push(shortSum);
+    items.push({
+      id: `history:${conv.cliId}:${conv.id}`,
+      kind: 'history',
+      group: '恢复历史对话',
+      label: conv.title,
+      sub: subParts.join(' · '),
+      brand: conv.cliId || 'shell',
+      color: cli?.color,
+      keywords: `history resume conversation ${conv.cliId} ${conv.cwd} ${conv.summary || ''} ${conv.firstPrompt || ''} ${conv.lastReply || ''}`,
+      run: () => resumeHistoryConversation(conv, conv.cwd || activeProject || homeDir),
+    });
+  }
+  return items;
+}
+
+function buildPaletteCurrentTerminalItems() {
+  if (!active) return [];
+  const items = [
+    ...(!active.ended ? [{
+      id: 'term:attach-file',
+      kind: 'command',
+      group: '当前终端',
+      label: '添加文件到对话…',
+      icon: 'paperclip',
+      keywords: 'attach file path insert 添加 文件 附件 路径',
+      run: () => {
+        setView('terminal');
+        pickFilesForSession(active);
+      },
+    }] : []),
+    {
+      id: 'term:reader',
+      kind: 'command',
+      group: '当前终端',
+      label: '沉浸阅读最近输出',
+      icon: 'reader',
+      keywords: 'reader answer markdown math 阅读 回答',
+      run: () => {
+        setView('terminal');
+        openLatestReader(active);
+      },
+    },
+    {
+      id: 'term:search',
+      kind: 'command',
+      group: '当前终端',
+      label: '搜索终端内容',
+      shortcut: 'Ctrl⇧F',
+      icon: 'search',
+      keywords: 'search find',
+      run: () => {
+        setView('terminal');
+        terminalSearch.open();
+      },
+    },
+    {
+      id: 'term:clear',
+      kind: 'command',
+      group: '当前终端',
+      label: '清空终端屏幕',
+      icon: 'clear',
+      keywords: 'clear screen',
+      run: () => {
+        setView('terminal');
+        active?.terminal.clear();
+        terminalSearch.refresh({ scroll: false });
+        active?.terminal.focus();
+      },
+    },
+    {
+      id: 'term:rename',
+      kind: 'command',
+      group: '当前终端',
+      label: '重命名当前标签',
+      icon: 'edit',
+      keywords: 'rename tab title',
+      run: () => {
+        setView('terminal');
+        beginRenameTab(active);
+      },
+    },
+    {
+      id: 'term:close',
+      kind: 'command',
+      group: '当前终端',
+      label: '关闭当前会话',
+      shortcut: 'Ctrl⇧W',
+      icon: 'close',
+      keywords: 'close tab kill session',
+      run: () => requestCloseSession(active),
+    },
+  ];
+  if (active.ended && (!active.operation || active.exitCode !== 0)) {
+    items.push({
+      id: 'term:restart',
+      kind: 'command',
+      group: '当前终端',
+      label: '重启当前会话',
+      icon: 'restart',
+      keywords: 'restart relaunch session',
+      run: () => {
+        setView('terminal');
+        restartActiveSession();
+      },
+    });
+  }
+  return items;
+}
+
+function buildPaletteWorkspaceActionItems() {
+  const branchCwd = active?.cwd || activeProject || homeDir;
+  const currentBranch = getGitBranch(branchCwd);
+  return [
+    {
+      id: 'cmd:switch-branch',
+      kind: 'command',
+      group: '工作区操作',
+      label: '切换 Git 分支…',
+      sub: currentBranch || shortDirName(branchCwd),
+      icon: 'branch',
+      hasSubmenu: true,
+      keywords: 'git branch switch checkout 分支 切换',
+      subview: () => createBranchPickerSubview(branchCwd),
+    },
+    {
+      id: 'cmd:workspace-changes',
+      kind: 'command',
+      group: '工作区操作',
+      label: '查看 Git 工作区变更',
+      icon: 'gitDiff',
+      keywords: 'git diff changes status review 变更 改动 差异',
+      run: () => {
+        setView('terminal');
+        window.WorkspaceDrawer?.open?.('changes');
+        syncWorkspaceDrawerButtonState();
+      },
+    },
+    {
+      id: 'cmd:workspace-files',
+      kind: 'command',
+      group: '工作区操作',
+      label: '切换工作区文件面板',
+      shortcut: window.MotionShortcuts?.getDisplayBadge?.('toggleWorkspaceDrawer') || 'Ctrl⇧E',
+      icon: 'files',
+      keywords: 'workspace files explorer drawer tree 工作区 文件 面板',
+      run: () => {
+        setView('terminal');
+        window.WorkspaceDrawer?.toggle?.('files');
+        syncWorkspaceDrawerButtonState();
+      },
+    },
+    {
+      id: 'cmd:open-project',
+      kind: 'command',
+      group: '工作区操作',
+      label: '打开已有项目目录…',
+      icon: 'folderOpen',
+      keywords: 'add open project folder directory',
+      run: pickAndAddProject,
+    },
+    {
+      id: 'cmd:new-project',
+      kind: 'command',
+      group: '工作区操作',
+      label: '新建项目…',
+      icon: 'folderPlus',
+      keywords: 'new init project git',
+      run: () => openProjectDialog('init'),
+    },
+    {
+      id: 'cmd:clone-project',
+      kind: 'command',
+      group: '工作区操作',
+      label: '克隆 Git 仓库…',
+      icon: 'download',
+      keywords: 'clone repo github git',
+      run: () => openProjectDialog('clone'),
+    },
+    {
+      id: 'cmd:next-attention',
+      kind: 'command',
+      group: '工作区操作',
+      label: '跳转到下一个需关注会话',
+      shortcut: window.MotionShortcuts?.getDisplayBadge?.('nextAttention') || 'Ctrl⇧N',
+      icon: 'bell',
+      keywords: 'attention unread alert next session 需关注 待审批',
+      run: jumpToNextAttentionSession,
+    },
+    ...(closedSessionsStack.length ? [{
+      id: 'cmd:reopen-tab',
+      kind: 'command',
+      group: '工作区操作',
+      label: `撤销关闭最近标签（${closedSessionsStack.at(-1)?.title || ''}）`,
+      shortcut: window.MotionShortcuts?.getDisplayBadge?.('reopenTab') || 'Ctrl⇧Alt T',
+      icon: 'undo',
+      keywords: 'reopen undo tab closed 撤销关闭 恢复标签',
+      run: reopenLastClosedSession,
+    }] : []),
+    {
+      id: 'cmd:settings',
+      kind: 'command',
+      group: '工作区操作',
+      label: '打开工作台设置',
+      shortcut: window.MotionShortcuts?.getDisplayBadge?.('openSettings') || 'Ctrl ,',
+      icon: 'settings',
+      keywords: 'settings preferences theme font 设置',
+      run: openSettingsView,
+    },
+    {
+      id: 'cmd:launchpad',
+      kind: 'command',
+      group: '工作区操作',
+      label: '打开 CLI 启动台',
+      icon: 'launchpad',
+      keywords: 'launchpad cli install update',
+      run: () => {
+        setView('launchpad');
+        refreshCatalog();
+      },
+    },
+    {
+      id: 'cmd:terminal-view',
+      kind: 'command',
+      group: '工作区操作',
+      label: '切换到终端工作台',
+      icon: 'terminal',
+      keywords: 'terminal workspace',
+      run: () => setView('terminal'),
+    },
+    {
+      id: 'cmd:collab-view',
+      kind: 'command',
+      group: '工作区操作',
+      label: '打开多 CLI 协同工作区',
+      icon: 'collab',
+      keywords: 'collab multi cli swarm team leader worker',
+      run: () => setView('collab'),
+    },
+    {
+      id: 'cmd:new-collab',
+      kind: 'command',
+      group: '工作区操作',
+      label: '新建多 CLI 协同任务…',
+      icon: 'plus',
+      keywords: 'new collab multi cli task worktree',
+      run: () => window.collabUI?.openCreateDialog(),
+    },
+    {
+      id: 'cmd:toggle-sidebar',
+      kind: 'command',
+      group: '工作区操作',
+      label: '切换侧栏显示',
+      shortcut: 'Ctrl⇧B',
+      icon: 'sidebar',
+      keywords: 'sidebar toggle',
+      run: toggleSidebar,
+    },
+    {
+      id: 'cmd:refresh',
+      kind: 'command',
+      group: '工作区操作',
+      label: '刷新项目与历史对话',
+      icon: 'refresh',
+      keywords: 'refresh reload history projects',
+      run: refreshWorkspaceData,
+    },
+    {
+      id: 'cmd:notifications',
+      kind: 'command',
+      group: '工作区操作',
+      label: isNotificationsEnabled() ? '关闭桌面完成通知' : '开启桌面完成通知',
+      icon: isNotificationsEnabled() ? 'bellOff' : 'bell',
+      keywords: 'notify notification toggle desktop alert',
+      run: () => {
+        const next = !isNotificationsEnabled();
+        if (window.MotionSettings) window.MotionSettings.set({ notifications: next });
+        else localStorage.setItem('motion-notifications', next ? '1' : '0');
+        syncPreferenceCheckboxes();
+        setTransientStatus(next ? '已开启桌面通知。' : '已关闭桌面通知。', 2200);
+      },
+    },
+    {
+      id: 'cmd:zoom-in',
+      kind: 'command',
+      group: '工作区操作',
+      label: '放大终端字号',
+      shortcut: 'Ctrl =',
+      icon: 'zoomIn',
+      keywords: 'font zoom increase larger',
+      run: () => setFontSize(fontSize + 1),
+    },
+    {
+      id: 'cmd:zoom-out',
+      kind: 'command',
+      group: '工作区操作',
+      label: '缩小终端字号',
+      shortcut: 'Ctrl -',
+      icon: 'zoomOut',
+      keywords: 'font zoom decrease smaller',
+      run: () => setFontSize(fontSize - 1),
+    },
+    {
+      id: 'cmd:zoom-reset',
+      kind: 'command',
+      group: '工作区操作',
+      label: '重置终端字号 (14px)',
+      shortcut: 'Ctrl 0',
+      icon: 'type',
+      keywords: 'font zoom reset default',
+      run: () => setFontSize(14),
+    },
+  ];
+}
+
+function buildPaletteAppearanceItems() {
+  return [
+    {
+      id: 'cmd:switch-theme',
+      kind: 'theme',
+      group: '外观与主题',
+      label: '切换终端主题…',
+      sub: getCurrentThemeLabel(),
+      icon: 'palette',
+      hasSubmenu: true,
+      keywords: 'theme color appearance palette 主题 配色 切换',
+      subview: createThemePickerSubview,
+    },
+    {
+      id: 'material:acrylic',
+      kind: 'theme',
+      group: '外观与主题',
+      label: '切换亚克力通透材质',
+      sub: selectedMaterial === 'acrylic' ? '当前已启用' : 'Windows 原生亚克力模糊透出',
+      icon: 'sparkles',
+      active: selectedMaterial === 'acrylic',
+      keywords: 'material acrylic glass blur 亚克力 毛玻璃 材质',
+      run: () => {
+        setMaterialMode('acrylic');
+        showMotionToast('已切换为亚克力通透材质', { tone: 'info' });
+      },
+    },
+    {
+      id: 'material:mica',
+      kind: 'theme',
+      group: '外观与主题',
+      label: '切换 Mica 轻玻璃材质',
+      sub: selectedMaterial === 'mica' ? '当前已启用' : '柔和采色轻玻璃背景',
+      icon: 'layers',
+      active: selectedMaterial === 'mica',
+      keywords: 'material mica glass 轻玻璃 材质',
+      run: () => {
+        setMaterialMode('mica');
+        showMotionToast('已切换为 Mica 轻玻璃材质', { tone: 'info' });
+      },
+    },
+    {
+      id: 'material:solid',
+      kind: 'theme',
+      group: '外观与主题',
+      label: '切换经典纯色',
+      sub: selectedMaterial === 'solid' ? '当前已启用' : '使用高对比度经典纯色界面',
+      icon: 'monitor',
+      active: selectedMaterial === 'solid',
+      keywords: 'material solid classic opaque 经典纯色 材质',
+      run: () => {
+        setMaterialMode('solid');
+        showMotionToast('已切换为经典纯色材质', { tone: 'info' });
+      },
+    },
+    {
+      id: 'layout:tabs',
+      kind: 'theme',
+      group: '外观与主题',
+      label: tabLayoutMode === 'top' ? '切换为侧边胶囊标签布局' : '切换为顶部融合标签布局',
+      icon: tabLayoutMode === 'top' ? 'panelLeft' : 'panelTop',
+      keywords: 'tabs layout top sidebar pebrel 标签布局 顶部 侧边',
+      run: () => {
+        const next = tabLayoutMode === 'top' ? 'sidebar' : 'top';
+        applyTabLayoutMode(next, { persist: true, autoExpandSidebar: next === 'sidebar' });
+        showMotionToast(next === 'sidebar' ? '已切换为侧边标签布局' : '已切换为顶部融合标签', { tone: 'info' });
+      },
+    },
+    {
+      id: 'cursor:smooth',
+      kind: 'theme',
+      group: '外观与主题',
+      label: smoothCursorMode === 'smooth' ? '关闭平滑光标' : '开启平滑光标 (90ms)',
+      icon: 'cursor',
+      keywords: 'cursor smooth blink 光标 平滑',
+      run: () => {
+        const next = smoothCursorMode === 'smooth' ? 'off' : 'smooth';
+        setSmoothCursorMode(next);
+        showMotionToast(next === 'smooth' ? '已开启平滑光标' : '已关闭平滑光标', { tone: 'info' });
+      },
+    },
+  ];
+}
+
+function buildPaletteDirectThemeItems() {
+  return [
+    {
       id: 'theme:system',
       kind: 'theme',
       group: '终端主题',
       label: '切换主题：跟随系统',
       icon: 'monitor',
-      keywords: 'theme system auto light dark',
-      run: () => {
-        selectedThemeId = 'system';
-        if (window.MotionSettings) window.MotionSettings.set({ theme: 'system' });
-        else localStorage.setItem('motion-theme', 'system');
-        applyAppearance();
-      },
-    });
-    for (const theme of TERMINAL_THEMES) {
-      items.push({
-        id: `theme:${theme.id}`,
-        kind: 'theme',
-        group: '终端主题',
-        label: `切换主题：${theme.name}`,
-        icon: theme.mode === 'light' ? 'sun' : 'moon',
-        color: theme.accent,
-        keywords: `theme color ${theme.id} ${theme.name} ${theme.mode || ''}`,
-        run: () => {
-          selectedThemeId = theme.id;
-          if (window.MotionSettings) window.MotionSettings.set({ theme: theme.id });
-          else localStorage.setItem('motion-theme', theme.id);
-          applyAppearance();
-        },
-      });
+      active: selectedThemeId === 'system',
+      keywords: 'theme system auto light dark 跟随系统',
+      run: () => persistThemeChoice('system'),
+    },
+    ...TERMINAL_THEMES.map((theme) => ({
+      id: `theme:${theme.id}`,
+      kind: 'theme',
+      group: '终端主题',
+      label: `切换主题：${theme.name}`,
+      icon: theme.mode === 'light' ? 'sun' : 'moon',
+      color: theme.accent,
+      active: selectedThemeId === theme.id,
+      keywords: `theme color ${theme.id} ${theme.name} ${theme.mode || ''}`,
+      run: () => persistThemeChoice(theme.id),
+    })),
+  ];
+}
+
+const commandPalette = createCommandPalette({
+  dialog: $('command-palette'),
+  input: $('palette-input'),
+  list: $('palette-list'),
+  closeBtn: $('palette-close'),
+  tabsEl: $('palette-tabs'),
+  crumbEl: $('palette-subview-crumb'),
+  crumbTitleEl: $('palette-subview-title'),
+  crumbSubEl: $('palette-subview-sub'),
+  searchGlyphEl: $('palette-search-glyph'),
+  bannerEl: $('palette-banner'),
+  footerEl: $('palette-footer'),
+  escLabelEl: $('palette-esc-label'),
+  tabs: [
+    { id: 'featured', label: '常用' },
+    { id: 'actions', label: '操作' },
+    { id: 'workspace', label: '项目与历史' },
+    { id: 'launch', label: '启动' },
+  ],
+  defaultTab: 'featured',
+  onClose: ({ executed }) => {
+    if (!executed && !$('terminal').hidden) active?.terminal.focus();
+  },
+  getItems: ({ tab, query, prefixMode, mruList }) => {
+    // Global cross-category search when typing or using prefix in the default "常用" tab
+    if (tab === 'featured' && (query || prefixMode !== 'all')) {
+      return [
+        ...buildPaletteSessionItems(),
+        ...buildPaletteCurrentTerminalItems(),
+        ...buildPaletteWorkspaceActionItems(),
+        ...buildPaletteAppearanceItems(),
+        ...buildPaletteLaunchItems(),
+        ...buildPaletteProjectItems(),
+        ...buildPaletteHistoryItems(Infinity),
+        ...buildPaletteDirectThemeItems(),
+      ];
     }
-    items.push(
-      {
-        id: 'material:acrylic',
-        kind: 'theme',
-        group: '终端主题',
-        label: '切换亚克力通透材质',
-        sub: selectedMaterial === 'acrylic' ? '当前已启用' : 'Windows 原生亚克力模糊透出',
-        icon: 'sparkles',
-        keywords: 'material acrylic glass blur 亚克力 毛玻璃 材质',
-        run: () => {
-          setMaterialMode('acrylic');
-          showMotionToast('已切换为亚克力通透材质', { tone: 'info' });
-        },
-      },
-      {
-        id: 'material:mica',
-        kind: 'theme',
-        group: '终端主题',
-        label: '切换 Mica 轻玻璃材质',
-        sub: selectedMaterial === 'mica' ? '当前已启用' : '柔和采色轻玻璃背景',
-        icon: 'layers',
-        keywords: 'material mica glass 轻玻璃 材质',
-        run: () => {
-          setMaterialMode('mica');
-          showMotionToast('已切换为 Mica 轻玻璃材质', { tone: 'info' });
-        },
-      },
-      {
-        id: 'material:solid',
-        kind: 'theme',
-        group: '终端主题',
-        label: '切换经典纯色',
-        sub: selectedMaterial === 'solid' ? '当前已启用' : '使用高对比度经典纯色界面',
-        icon: 'monitor',
-        keywords: 'material solid classic opaque 经典纯色 材质',
-        run: () => {
-          setMaterialMode('solid');
-          showMotionToast('已切换为经典纯色材质', { tone: 'info' });
-        },
-      },
-      {
-        id: 'layout:tabs',
-        kind: 'theme',
-        group: '终端主题',
-        label: tabLayoutMode === 'top' ? '切换为侧边胶囊标签布局' : '切换为顶部融合标签布局',
-        icon: tabLayoutMode === 'top' ? 'panelLeft' : 'panelTop',
-        keywords: 'tabs layout top sidebar pebrel 标签布局 顶部 侧边',
-        run: () => {
-          const next = tabLayoutMode === 'top' ? 'sidebar' : 'top';
-          applyTabLayoutMode(next, { persist: true, autoExpandSidebar: next === 'sidebar' });
-          showMotionToast(next === 'sidebar' ? '已切换为侧边标签布局' : '已切换为顶部融合标签', { tone: 'info' });
-        },
-      },
-      {
-        id: 'cursor:smooth',
-        kind: 'theme',
-        group: '终端主题',
-        label: smoothCursorMode === 'smooth' ? '关闭平滑光标' : '开启平滑光标 (90ms)',
-        icon: 'cursor',
-        keywords: 'cursor smooth blink 光标 平滑',
-        run: () => {
-          const next = smoothCursorMode === 'smooth' ? 'off' : 'smooth';
-          setSmoothCursorMode(next);
-          showMotionToast(next === 'smooth' ? '已开启平滑光标' : '已关闭平滑光标', { tone: 'info' });
-        },
-      },
-    );
 
-    items.push(
-      {
-        id: 'cmd:new-project',
-        kind: 'command',
-        group: '工作区操作',
-        label: '新建项目…',
-        icon: 'folderPlus',
-        keywords: 'new init project git',
-        run: () => openProjectDialog('init'),
-      },
-      {
-        id: 'cmd:clone-project',
-        kind: 'command',
-        group: '工作区操作',
-        label: '克隆 Git 仓库…',
-        icon: 'download',
-        keywords: 'clone repo github git',
-        run: () => openProjectDialog('clone'),
-      },
-      {
-        id: 'cmd:open-project',
-        kind: 'command',
-        group: '工作区操作',
-        label: '打开已有项目目录…',
-        icon: 'folderOpen',
-        keywords: 'add open project folder directory',
-        run: pickAndAddProject,
-      },
-      {
-        id: 'cmd:switch-branch',
-        kind: 'command',
-        group: '工作区操作',
-        label: '切换项目 Git 分支…',
-        icon: 'branch',
-        keywords: 'git branch switch checkout',
-        run: () => chooseLaunch(null, activeProject || homeDir),
-      },
-      {
-        id: 'cmd:workspace-files',
-        kind: 'command',
-        group: '工作区操作',
-        label: '切换工作区文件面板',
-        shortcut: window.MotionShortcuts?.getDisplayBadge?.('toggleWorkspaceDrawer') || 'Ctrl⇧E',
-        icon: 'files',
-        keywords: 'workspace files explorer drawer tree 工作区 文件 面板',
-        run: () => {
-          setView('terminal');
-          window.WorkspaceDrawer?.toggle?.('files');
-          syncWorkspaceDrawerButtonState();
-        },
-      },
-      {
-        id: 'cmd:workspace-changes',
-        kind: 'command',
-        group: '工作区操作',
-        label: '查看 Git 工作区变更',
-        icon: 'gitDiff',
-        keywords: 'git diff changes status review 变更 改动 差异',
-        run: () => {
-          setView('terminal');
-          window.WorkspaceDrawer?.open?.('changes');
-          syncWorkspaceDrawerButtonState();
-        },
-      },
-      {
-        id: 'cmd:next-attention',
-        kind: 'command',
-        group: '工作区操作',
-        label: '跳转到下一个需关注会话',
-        shortcut: window.MotionShortcuts?.getDisplayBadge?.('nextAttention') || 'Ctrl⇧N',
-        icon: 'bell',
-        keywords: 'attention unread alert next session 需关注 待审批',
-        run: jumpToNextAttentionSession,
-      },
-      ...(closedSessionsStack.length ? [{
-        id: 'cmd:reopen-tab',
-        kind: 'command',
-        group: '工作区操作',
-        label: `撤销关闭最近标签（${closedSessionsStack.at(-1)?.title || ''}）`,
-        shortcut: window.MotionShortcuts?.getDisplayBadge?.('reopenTab') || 'Ctrl⇧Alt T',
-        icon: 'undo',
-        keywords: 'reopen undo tab closed 撤销关闭 恢复标签',
-        run: reopenLastClosedSession,
-      }] : []),
-      {
-        id: 'cmd:settings',
-        kind: 'command',
-        group: '工作区操作',
-        label: '打开工作台设置',
-        shortcut: window.MotionShortcuts?.getDisplayBadge?.('openSettings') || 'Ctrl ,',
-        icon: 'settings',
-        keywords: 'settings preferences theme font',
-        run: openSettingsView,
-      },
-      {
-        id: 'cmd:launchpad',
-        kind: 'command',
-        group: '工作区操作',
-        label: '打开 CLI 启动台',
-        icon: 'launchpad',
-        keywords: 'launchpad cli install update',
-        run: () => {
-          setView('launchpad');
-          refreshCatalog();
-        },
-      },
-      {
-        id: 'cmd:terminal-view',
-        kind: 'command',
-        group: '工作区操作',
-        label: '切换到终端工作台',
-        icon: 'terminal',
-        keywords: 'terminal workspace',
-        run: () => setView('terminal'),
-      },
-      {
-        id: 'cmd:collab-view',
-        kind: 'command',
-        group: '工作区操作',
-        label: '打开多 CLI 协同工作区',
-        icon: 'collab',
-        keywords: 'collab multi cli swarm team leader worker',
-        run: () => setView('collab'),
-      },
-      {
-        id: 'cmd:new-collab',
-        kind: 'command',
-        group: '工作区操作',
-        label: '新建多 CLI 协同任务…',
-        icon: 'plus',
-        keywords: 'new collab multi cli task worktree',
-        run: () => window.collabUI?.openCreateDialog(),
-      },
-      {
-        id: 'cmd:toggle-sidebar',
-        kind: 'command',
-        group: '工作区操作',
-        label: '切换侧栏显示',
-        shortcut: 'Ctrl⇧B',
-        icon: 'sidebar',
-        keywords: 'sidebar toggle',
-        run: toggleSidebar,
-      },
-      {
-        id: 'cmd:refresh',
-        kind: 'command',
-        group: '工作区操作',
-        label: '刷新项目与历史对话',
-        icon: 'refresh',
-        keywords: 'refresh reload history projects',
-        run: refreshWorkspaceData,
-      },
-      {
-        id: 'cmd:notifications',
-        kind: 'command',
-        group: '工作区操作',
-        label: isNotificationsEnabled() ? '关闭桌面完成通知' : '开启桌面完成通知',
-        icon: isNotificationsEnabled() ? 'bellOff' : 'bell',
-        keywords: 'notify notification toggle desktop alert',
-        run: () => {
-          const next = !isNotificationsEnabled();
-          if (window.MotionSettings) window.MotionSettings.set({ notifications: next });
-          else localStorage.setItem('motion-notifications', next ? '1' : '0');
-          syncPreferenceCheckboxes();
-          setTransientStatus(next ? '已开启桌面通知。' : '已关闭桌面通知。', 2200);
-        },
-      },
-      {
-        id: 'cmd:zoom-in',
-        kind: 'command',
-        group: '工作区操作',
-        label: '放大终端字号',
-        shortcut: 'Ctrl =',
-        icon: 'zoomIn',
-        keywords: 'font zoom increase larger',
-        run: () => setFontSize(fontSize + 1),
-      },
-      {
-        id: 'cmd:zoom-out',
-        kind: 'command',
-        group: '工作区操作',
-        label: '缩小终端字号',
-        shortcut: 'Ctrl -',
-        icon: 'zoomOut',
-        keywords: 'font zoom decrease smaller',
-        run: () => setFontSize(fontSize - 1),
-      },
-      {
-        id: 'cmd:zoom-reset',
-        kind: 'command',
-        group: '工作区操作',
-        label: '重置终端字号 (14px)',
-        shortcut: 'Ctrl 0',
-        icon: 'type',
-        keywords: 'font zoom reset default',
-        run: () => setFontSize(14),
-      },
-    );
-
-    if (active) {
-      items.push(
-        ...(!active.ended ? [{
-          id: 'term:attach-file',
-          kind: 'command',
-          group: '当前终端',
-          label: '添加文件到对话…',
-          icon: 'paperclip',
-          keywords: 'attach file path insert 添加 文件 附件 路径',
-          run: () => {
-            setView('terminal');
-            pickFilesForSession(active);
-          },
-        }] : []),
-        {
-          id: 'term:reader',
-          kind: 'command',
-          group: '当前终端',
-          label: '沉浸阅读最近输出',
-          icon: 'reader',
-          keywords: 'reader answer markdown math 阅读 回答',
-          run: () => {
-            setView('terminal');
-            openLatestReader(active);
-          },
-        },
-        {
-          id: 'term:search',
-          kind: 'command',
-          group: '当前终端',
-          label: '搜索终端内容',
-          shortcut: 'Ctrl⇧F',
-          icon: 'search',
-          keywords: 'search find',
-          run: () => {
-            setView('terminal');
-            terminalSearch.open();
-          },
-        },
-        {
-          id: 'term:clear',
-          kind: 'command',
-          group: '当前终端',
-          label: '清空终端屏幕',
-          icon: 'clear',
-          keywords: 'clear screen',
-          run: () => {
-            setView('terminal');
-            active?.terminal.clear();
-            terminalSearch.refresh({ scroll: false });
-            active?.terminal.focus();
-          },
-        },
-        {
-          id: 'term:rename',
-          kind: 'command',
-          group: '当前终端',
-          label: '重命名当前标签',
-          icon: 'edit',
-          keywords: 'rename tab title',
-          run: () => {
-            setView('terminal');
-            beginRenameTab(active);
-          },
-        },
-        {
-          id: 'term:close',
-          kind: 'command',
-          group: '当前终端',
-          label: '关闭当前会话',
-          shortcut: 'Ctrl⇧W',
-          icon: 'close',
-          keywords: 'close tab kill session',
-          run: () => requestCloseSession(active),
-        },
-      );
-      if (active.ended && (!active.operation || active.exitCode !== 0)) {
-        items.push({
-          id: 'term:restart',
-          kind: 'command',
-          group: '当前终端',
-          label: '重启当前会话',
-          icon: 'restart',
-          keywords: 'restart relaunch session',
-          run: () => {
-            setView('terminal');
-            restartActiveSession();
-          },
-        });
+    if (tab === 'featured') {
+      const actionPool = [
+        ...buildPaletteCurrentTerminalItems(),
+        ...buildPaletteWorkspaceActionItems(),
+        ...buildPaletteAppearanceItems(),
+      ];
+      const sessionItems = buildPaletteSessionItems();
+      const mruPool = [
+        ...actionPool,
+        ...sessionItems,
+        ...buildPaletteLaunchItems(),
+        ...buildPaletteProjectItems(),
+        ...buildPaletteHistoryItems(20),
+      ];
+      const byId = new Map();
+      for (const item of mruPool) {
+        if (item.id && !byId.has(item.id)) byId.set(item.id, item);
       }
+
+      const seen = new Set();
+      const result = [];
+
+      // 1. Up to 4 recently used items (deduplicated from sections below)
+      let recentCount = 0;
+      for (const mruKey of mruList || []) {
+        if (recentCount >= 4) break;
+        const found = byId.get(mruKey);
+        if (!found || seen.has(found.id)) continue;
+        seen.add(found.id);
+        recentCount++;
+        result.push({ ...found, group: '最近使用' });
+      }
+
+      // 2. Curated high-frequency actions (~8 items)
+      const curatedIds = active
+        ? [
+          'cmd:switch-branch',
+          'cmd:workspace-changes',
+          'cmd:workspace-files',
+          'term:reader',
+          'term:search',
+          'cmd:switch-theme',
+          'cmd:open-project',
+          'cmd:settings',
+        ]
+        : [
+          'cmd:switch-branch',
+          'cmd:workspace-changes',
+          'cmd:workspace-files',
+          'cmd:open-project',
+          'cmd:new-project',
+          'cmd:switch-theme',
+          'cmd:collab-view',
+          'cmd:settings',
+        ];
+      for (const id of curatedIds) {
+        const found = byId.get(id);
+        if (!found || seen.has(found.id)) continue;
+        seen.add(found.id);
+        result.push({ ...found, group: '常用操作' });
+      }
+
+      // 3. Up to 3 open sessions (preferring other sessions for quick switching)
+      const orderedSessions = [
+        ...sessionItems.filter((s) => !s.active),
+        ...sessionItems.filter((s) => s.active),
+      ];
+      let addedSessions = 0;
+      for (const s of orderedSessions) {
+        if (addedSessions >= 3) break;
+        if (seen.has(s.id)) continue;
+        seen.add(s.id);
+        addedSessions++;
+        result.push(s);
+      }
+
+      return result;
     }
-    return items;
+
+    if (tab === 'actions') {
+      const items = [
+        ...buildPaletteCurrentTerminalItems(),
+        ...buildPaletteWorkspaceActionItems(),
+        ...buildPaletteAppearanceItems(),
+      ];
+      if (prefixMode === 'theme') items.push(...buildPaletteDirectThemeItems());
+      return items;
+    }
+
+    if (tab === 'workspace') {
+      return [
+        ...buildPaletteSessionItems(),
+        ...buildPaletteProjectItems(),
+        ...buildPaletteHistoryItems(query ? Infinity : 20),
+      ];
+    }
+
+    if (tab === 'launch') {
+      return buildPaletteLaunchItems();
+    }
+
+    return [];
   },
 });
+
+function openBranchPicker(targetCwd) {
+  commandPalette.openSubview(createBranchPickerSubview(targetCwd));
+}
+window.openBranchPicker = openBranchPicker;
 
 /* Data Loading */
 let catalogPending;
@@ -4681,6 +5049,7 @@ window.WorkspaceDrawer?.init?.({
   closeUsageDock: () => contextUsage?.closeDock?.(),
   toast: (msg, opts) => showMotionToast(msg, opts),
   onBadgeCountChange: (count) => updateWorkspaceChangesBadge(count),
+  onSwitchBranch: (dir) => openBranchPicker(dir),
 });
 syncWorkspaceDrawerButtonState();
 syncWorkspaceDrawerButtonTitle();
