@@ -4,6 +4,7 @@ let contextMenuBound = false;
 let contextMenuState = null;
 
 const BUILTIN_TERMINAL_FONTS = [
+  'OpenMono',
   'Cascadia Mono',
   'JetBrains Mono',
   'Consolas',
@@ -21,11 +22,12 @@ function sanitizeFontName(raw) {
 
 function terminalFontFamily() {
   const custom = sanitizeFontName(localStorage.getItem('motion-custom-font'));
-  const saved = localStorage.getItem('motion-terminal-font') || 'Cascadia Mono';
-  const primary = BUILTIN_TERMINAL_FONTS.includes(saved) ? saved : 'Cascadia Mono';
+  const saved = localStorage.getItem('motion-terminal-font') || 'OpenMono';
+  const primary = BUILTIN_TERMINAL_FONTS.includes(saved) ? saved : 'OpenMono';
   const ordered = [
     custom,
     primary,
+    'OpenMono',
     'Cascadia Mono',
     'Sarasa Mono SC',
     'Consolas',
@@ -82,8 +84,8 @@ function showFontPreview() {
     for (const family of BUILTIN_TERMINAL_FONTS) {
       if (!existing.has(family)) font.add(new Option(family, family));
     }
-    const saved = localStorage.getItem('motion-terminal-font') || 'Cascadia Mono';
-    font.value = BUILTIN_TERMINAL_FONTS.includes(saved) ? saved : 'Cascadia Mono';
+    const saved = localStorage.getItem('motion-terminal-font') || 'OpenMono';
+    font.value = BUILTIN_TERMINAL_FONTS.includes(saved) ? saved : 'OpenMono';
   }
   const customInput = $('setting-custom-font');
   if (customInput) {

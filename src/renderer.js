@@ -5051,7 +5051,30 @@ window.WorkspaceDrawer?.init?.({
   onBadgeCountChange: (count) => updateWorkspaceChangesBadge(count),
   onSwitchBranch: (dir) => openBranchPicker(dir),
 });
+function refreshTerminalFontMetrics() {
+  const family = terminalFontFamily();
+  for (const session of sessions.values()) {
+    if (session.disposed) continue;
+    session.terminal.options.fontFamily = 'monospace';
+    session.terminal.options.fontFamily = family;
+    session.terminal.clearTextureAtlas?.();
+    session.smoothCursor?.refresh(true);
+  }
+  if (!$('terminal').hidden) active?.fit.fit();
+  updateFontPreview();
+}
+
 syncWorkspaceDrawerButtonState();
 syncWorkspaceDrawerButtonTitle();
 refreshWorkspaceData();
 refreshCatalog();
+
+if (document.fonts && typeof document.fonts.load === 'function') {
+  Promise.allSettled([
+    document.fonts.load(`400 ${fontSize}px "OpenMono"`),
+    document.fonts.load(`700 ${fontSize}px "OpenMono"`),
+    document.fonts.ready,
+  ]).then(() => {
+    refreshTerminalFontMetrics();
+  });
+}

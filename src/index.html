@@ -6,6 +6,7 @@
   <meta name="color-scheme" content="dark light">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data:; connect-src ipc: http://ipc.localhost; object-src 'none'; base-uri 'none'">
   <title>Terminal Motion</title>
+  <link rel="preload" href="fonts/openmono/OpenMono-Regular-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="fonts/SymbolsNerdFontMono-Regular.ttf" as="font" type="font/ttf" crossorigin>
   <link rel="stylesheet" href="vendor/xterm/xterm.css">
   <link rel="stylesheet" href="styles.css">
@@ -452,6 +453,7 @@
               <div class="settings-item">
                 <label class="settings-item-label" for="terminal-font">等宽字体</label>
                 <select id="terminal-font">
+                  <option value="OpenMono">OpenMono（内置）</option>
                   <option value="Cascadia Mono">Cascadia Mono</option>
                   <option value="JetBrains Mono">JetBrains Mono</option>
                   <option value="Consolas">Consolas</option>
