@@ -11,6 +11,7 @@
   const exitCallbacks = [];
   const focusSessionCallbacks = [];
   const contextUsageCallbacks = [];
+  const dragDropCallbacks = [];
   const unlistenFns = [];
 
   function subscribe(list, callback) {
@@ -48,6 +49,13 @@
       const payload = event.payload;
       if (!payload || payload.sessionId == null || !payload.snapshot) return;
       for (const cb of [...contextUsageCallbacks]) cb(payload.sessionId, payload.snapshot);
+    }).then((unlisten) => {
+      unlistenFns.push(unlisten);
+    }).catch(() => {}),
+    listen('motion:drag-drop', (event) => {
+      const payload = event.payload;
+      if (!payload || !payload.type) return;
+      for (const cb of [...dragDropCallbacks]) cb(payload);
     }).then((unlisten) => {
       unlistenFns.push(unlisten);
     }).catch(() => {}),
@@ -89,7 +97,67 @@
     watchContextUsage: (req) => invoke('motion_watch_context_usage', { req }).catch(() => {}),
     unwatchContextUsage: () => invoke('motion_unwatch_context_usage').catch(() => {}),
     gitBranches: (dirs) => invoke('motion_git_branches', { dirs: Array.isArray(dirs) ? dirs : [] }),
+    listDir: (rootDir, relDir) => invoke('motion_list_dir', {
+      rootDir: rootDir ?? '',
+      relDir: relDir ?? '',
+    }).catch((err) => ({
+      ok: false,
+      entries: [],
+      truncated: false,
+      error: typeof err === 'string' ? err : '读取目录失败',
+    })),
+    searchFiles: (rootDir, query, limit) => invoke('motion_search_files', {
+      rootDir: rootDir ?? '',
+      query: query ?? '',
+      limit: typeof limit === 'number' ? limit : null,
+    }).catch((err) => ({
+      ok: false,
+      items: [],
+      truncated: false,
+      error: typeof err === 'string' ? err : '搜索文件失败',
+    })),
+    readFilePreview: (rootDir, relPath) => invoke('motion_read_file_preview', {
+      rootDir: rootDir ?? '',
+      relPath: relPath ?? '',
+    }).catch((err) => ({
+      ok: false,
+      relPath: relPath ?? '',
+      fullPath: '',
+      size: 0,
+      isBinary: false,
+      truncated: false,
+      totalLines: 0,
+      content: '',
+      language: 'text',
+      error: typeof err === 'string' ? err : '读取文件预览失败',
+    })),
+    gitChanges: (rootDir) => invoke('motion_git_changes', {
+      rootDir: rootDir ?? '',
+    }).catch((err) => ({
+      ok: false,
+      isGitRepo: false,
+      branch: '',
+      staged: [],
+      unstaged: [],
+      untracked: [],
+      totalCount: 0,
+      error: typeof err === 'string' ? err : '读取 Git 变更失败',
+    })),
+    gitDiff: (rootDir, relPath, scope) => invoke('motion_git_diff', {
+      rootDir: rootDir ?? '',
+      relPath: relPath ?? '',
+      scope: scope ?? 'unstaged',
+    }).catch((err) => ({
+      ok: false,
+      relPath: relPath ?? '',
+      fullPath: '',
+      diff: '',
+      truncated: false,
+      isBinary: false,
+      error: typeof err === 'string' ? err : '读取 Git 差异失败',
+    })),
     pickDirectory: (defaultPath) => invoke('motion_pick_directory', { defaultPath: defaultPath ?? '' }),
+    pickFiles: (defaultPath) => invoke('motion_pick_files', { defaultPath: defaultPath ?? '' }),
     start: async (details) => {
       await listenersReady;
       return invoke('motion_start', { details });
@@ -123,6 +191,7 @@
     onExit: (callback) => subscribe(exitCallbacks, callback),
     onFocusSession: (callback) => subscribe(focusSessionCallbacks, callback),
     onContextUsage: (callback) => subscribe(contextUsageCallbacks, callback),
+    onDragDrop: (callback) => subscribe(dragDropCallbacks, callback),
   });
 
   function setupWindowControls() {

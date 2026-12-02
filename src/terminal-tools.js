@@ -253,6 +253,7 @@ const AnswerReaderController = (() => {
     bindOnce();
     if (currentViewName !== 'terminal') setView('terminal');
     terminalSearch?.close?.();
+    window.WorkspaceDrawer?.closePreview?.({ restoreFocus: false });
     readerSession = session || null;
     readerOpen = true;
     readerRawMode = false;
@@ -433,8 +434,18 @@ function openLatestReader(session) {
   AnswerReaderController.openLatest(target);
 }
 
+function isSessionInteractive(session) {
+  if (!session || session.ended || session.disposed) return false;
+  if (session === active) return true;
+  if (typeof currentViewName !== 'undefined' && currentViewName === 'collab') {
+    const host = $('collab-terminal-host');
+    return Boolean(host && session.pane && !session.pane.hidden && host.contains(session.pane));
+  }
+  return false;
+}
+
 function pasteText(session, raw) {
-  if (session !== active || session.ended || session.disposed) return;
+  if (!isSessionInteractive(session)) return;
   const text = raw.replace(/\r\n?/g, '\n').replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, '');
   if (!text) return;
   const bracketed = Boolean(session.terminal.modes.bracketedPasteMode);
@@ -482,7 +493,7 @@ function pasteText(session, raw) {
 
   const submitPaste = () => {
     if (confirmBtn.disabled) return;
-    if (active === session && !session.ended && !session.disposed && id === session.id
+    if (isSessionInteractive(session) && id === session.id
       && bracketed === Boolean(session.terminal.modes.bracketedPasteMode)) {
       session.terminal.paste(draft.value);
     } else {
@@ -514,12 +525,12 @@ async function pasteClipboard(session) {
   const id = session.id;
   try {
     const result = await window.motion.pasteClipboard(id);
-    if (session !== active || session.disposed || session.ended || session.id !== id) return;
+    if (!isSessionInteractive(session) || session.id !== id) return;
     if (result.error) return setTransientStatus(result.error);
     if (result.imagePath) pasteText(session, '"' + result.imagePath + '" ');
     else if (result.text) pasteText(session, result.text);
   } catch {
-    if (active === session) setTransientStatus('剪贴板暂不可用。');
+    if (isSessionInteractive(session)) setTransientStatus('剪贴板暂不可用。');
   }
 }
 
@@ -534,10 +545,59 @@ function decodeFileUriToPath(uri) {
   }
 }
 
+const MOTION_FILE_PATH_MIME = 'application/x-motion-file-path';
+const AT_MENTION_TARGETS = new Set(['antigravity', 'claude', 'pi', 'gemini', 'codex', 'opencode']);
+
+function stripWinVerbatimPrefix(p) {
+  const s = String(p || '');
+  if (/^\\\\\?\\[A-Za-z]:/.test(s) || /^\/\/\?\/[A-Za-z]:/.test(s)) {
+    return s.slice(4);
+  }
+  return s;
+}
+
+function normalizePathForCompare(p) {
+  let s = stripWinVerbatimPrefix(String(p || '').trim()).replace(/\\/g, '/');
+  if (s.startsWith('//')) {
+    s = '//' + s.slice(2).replace(/\/+/g, '/');
+  } else {
+    s = s.replace(/\/+/g, '/');
+  }
+  while (s.length > 1 && s.endsWith('/') && !/^[A-Za-z]:\/$/.test(s)) {
+    s = s.slice(0, -1);
+  }
+  return s;
+}
+
+function isWindowsStylePath(p) {
+  return /^[A-Za-z]:\//.test(p) || p.startsWith('//');
+}
+
 function extractDroppedPaths(dataTransfer) {
   if (!dataTransfer) return [];
   const paths = [];
-  if (dataTransfer.files?.length) {
+  const customRaw = dataTransfer.getData(MOTION_FILE_PATH_MIME) || '';
+  if (customRaw) {
+    try {
+      const parsed = JSON.parse(customRaw);
+      if (Array.isArray(parsed)) {
+        for (const entry of parsed) {
+          if (typeof entry === 'string' && entry.trim()) paths.push(entry.trim());
+          else if (entry && typeof entry.path === 'string' && entry.path.trim()) paths.push(entry);
+        }
+      } else if (typeof parsed === 'string' && parsed.trim()) {
+        paths.push(parsed.trim());
+      } else if (parsed && typeof parsed.path === 'string' && parsed.path.trim()) {
+        paths.push(parsed);
+      }
+    } catch {
+      for (const rawLine of customRaw.split(/\r?\n/)) {
+        const line = rawLine.trim();
+        if (line) paths.push(line);
+      }
+    }
+  }
+  if (!paths.length && dataTransfer.files?.length) {
     for (const file of dataTransfer.files) {
       const candidate = typeof file.path === 'string' ? file.path : '';
       if (candidate) paths.push(candidate);
@@ -555,8 +615,280 @@ function extractDroppedPaths(dataTransfer) {
   return paths;
 }
 
-function quoteTerminalPaths(paths) {
-  return paths.map((p) => '"' + p.replace(/"/g, '\\"') + '"').join(' ') + ' ';
+function normalizeTerminalFileItem(item) {
+  if (typeof item === 'string') {
+    const p = stripWinVerbatimPrefix(item.trim());
+    return p ? { path: p, lineStart: 0, lineEnd: 0 } : null;
+  }
+  if (item && typeof item === 'object' && typeof item.path === 'string') {
+    const p = stripWinVerbatimPrefix(item.path.trim());
+    if (!p) return null;
+    const rawStart = Number(item.lineStart);
+    const rawEnd = Number(item.lineEnd);
+    const start = Number.isInteger(rawStart) && rawStart > 0 ? rawStart : 0;
+    const end = start > 0 && Number.isInteger(rawEnd) && rawEnd > 0 ? rawEnd : 0;
+    return {
+      path: p,
+      lineStart: start > 0 && end > 0 ? Math.min(start, end) : start,
+      lineEnd: start > 0 && end > 0 && end !== start ? Math.max(start, end) : 0,
+    };
+  }
+  return null;
+}
+
+function formatTerminalPath(rawPath, session, { lineStart, lineEnd } = {}) {
+  const cleaned = stripWinVerbatimPrefix(String(rawPath || '').trim());
+  if (!cleaned) return '';
+
+  const startNum = Number(lineStart);
+  const endNum = Number(lineEnd);
+  let lineSuffix = '';
+  if (Number.isInteger(startNum) && startNum > 0) {
+    if (Number.isInteger(endNum) && endNum > 0 && endNum !== startNum) {
+      const lo = Math.min(startNum, endNum);
+      const hi = Math.max(startNum, endNum);
+      lineSuffix = `:${lo}-${hi}`;
+    } else {
+      lineSuffix = `:${startNum}`;
+    }
+  }
+
+  const cwdRaw = session && typeof session.cwd === 'string' ? session.cwd.trim() : '';
+  let relPath = null;
+  if (cwdRaw) {
+    const cwdNorm = normalizePathForCompare(cwdRaw);
+    const rawNorm = normalizePathForCompare(cleaned);
+    if (cwdNorm && rawNorm) {
+      const isWin = isWindowsStylePath(cwdNorm)
+        || isWindowsStylePath(rawNorm)
+        || (typeof navigator !== 'undefined' && /win/i.test(navigator.platform || navigator.userAgent || ''))
+        || (typeof process !== 'undefined' && process.platform === 'win32');
+      const cwdCmp = isWin ? cwdNorm.toLowerCase() : cwdNorm;
+      const rawCmp = isWin ? rawNorm.toLowerCase() : rawNorm;
+
+      if (cwdCmp.endsWith('/')) {
+        if (rawCmp.startsWith(cwdCmp) && rawCmp.length > cwdCmp.length) {
+          relPath = rawNorm.slice(cwdNorm.length).replace(/^\/+/, '');
+        }
+      } else if (rawCmp.startsWith(cwdCmp + '/') && rawCmp.length > cwdCmp.length + 1) {
+        relPath = rawNorm.slice(cwdNorm.length + 1).replace(/^\/+/, '');
+      }
+    }
+  }
+
+  if (relPath) {
+    const target = String(session?.target || '').toLowerCase();
+    const escapedRel = relPath.replace(/"/g, '\\"');
+    if (AT_MENTION_TARGETS.has(target)) {
+      if (/\s|["']/.test(relPath)) {
+        return `@"${escapedRel}${lineSuffix}"`;
+      }
+      return `@${relPath}${lineSuffix}`;
+    }
+    if (/\s|[&|<>()^;'"]/.test(relPath)) {
+      return `"${escapedRel}${lineSuffix}"`;
+    }
+    return `${relPath}${lineSuffix}`;
+  }
+
+  return `"${cleaned.replace(/"/g, '\\"')}${lineSuffix}"`;
+}
+
+function quoteTerminalPaths(paths, session = null) {
+  const formatted = [];
+  for (const entry of Array.isArray(paths) ? paths : []) {
+    const item = normalizeTerminalFileItem(entry);
+    if (!item) continue;
+    const out = formatTerminalPath(item.path, session, {
+      lineStart: item.lineStart,
+      lineEnd: item.lineEnd,
+    });
+    if (out) formatted.push(out);
+  }
+  return formatted.length ? formatted.join(' ') + ' ' : '';
+}
+
+function fileBasename(filePath) {
+  const normalized = String(filePath || '').replace(/[\\/]+$/, '');
+  const parts = normalized.split(/[\\/]/);
+  return parts[parts.length - 1] || filePath;
+}
+
+function insertFilesIntoSession(session, rawItems) {
+  if (!isSessionInteractive(session)) return false;
+  const uniqueItems = [];
+  const seen = new Set();
+  for (const entry of Array.isArray(rawItems) ? rawItems : []) {
+    const item = normalizeTerminalFileItem(entry);
+    if (!item) continue;
+    const key = `${item.path}#${item.lineStart}#${item.lineEnd}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    uniqueItems.push(item);
+  }
+  if (!uniqueItems.length) return false;
+  const text = quoteTerminalPaths(uniqueItems, session);
+  if (!text) return false;
+  pasteText(session, text);
+  session.terminal.focus();
+  if (typeof showMotionToast === 'function') {
+    let label;
+    if (uniqueItems.length === 1) {
+      const only = uniqueItems[0];
+      const suffix = only.lineStart > 0
+        ? (only.lineEnd > 0 && only.lineEnd !== only.lineStart
+          ? `:${only.lineStart}-${only.lineEnd}`
+          : `:${only.lineStart}`)
+        : '';
+      label = `已添加 ${fileBasename(only.path)}${suffix}`;
+    } else {
+      label = `已添加 ${uniqueItems.length} 个文件`;
+    }
+    showMotionToast(label, { tone: 'success', duration: 1800 });
+  }
+  return true;
+}
+
+if (typeof window !== 'undefined') {
+  window.formatTerminalPath = formatTerminalPath;
+  window.quoteTerminalPaths = quoteTerminalPaths;
+  window.insertFilesIntoSession = insertFilesIntoSession;
+}
+
+let filePickerBusy = false;
+
+async function pickFilesForSession(session) {
+  if (!isSessionInteractive(session) || filePickerBusy) return false;
+  if (typeof window.motion?.pickFiles !== 'function') {
+    showMotionToast?.('当前环境不支持原生文件选择。', { tone: 'warning' });
+    return false;
+  }
+  const id = session.id;
+  filePickerBusy = true;
+  try {
+    const result = await window.motion.pickFiles(session.cwd || activeProject || '');
+    if (!result || result.canceled || !Array.isArray(result.paths) || !result.paths.length) {
+      if (isSessionInteractive(session)) session.terminal.focus();
+      return false;
+    }
+    if (!isSessionInteractive(session) || session.id !== id) return false;
+    return insertFilesIntoSession(session, result.paths);
+  } catch {
+    showMotionToast?.('无法打开文件选择框。', { tone: 'error' });
+    return false;
+  } finally {
+    filePickerBusy = false;
+  }
+}
+
+let nativeFileDropBound = false;
+
+function initNativeFileDrop() {
+  if (nativeFileDropBound || typeof window.motion?.onDragDrop !== 'function') return;
+  nativeFileDropBound = true;
+
+  let activeDropPane = null;
+  let pendingDropCount = 0;
+
+  const clearDropHighlight = () => {
+    if (activeDropPane) {
+      activeDropPane.classList.remove('drag-over');
+      delete activeDropPane.dataset.dropHint;
+      activeDropPane = null;
+    }
+    document.querySelectorAll('.terminal-pane.drag-over').forEach((el) => {
+      el.classList.remove('drag-over');
+      delete el.dataset.dropHint;
+    });
+  };
+
+  const findSessionByPane = (paneEl) => {
+    if (!paneEl) return null;
+    for (const s of sessions.values()) {
+      if (s.pane === paneEl) return s;
+    }
+    return null;
+  };
+
+  const resolveDropSession = (x, y) => {
+    if (typeof x === 'number' && typeof y === 'number' && Number.isFinite(x) && Number.isFinite(y)) {
+      const hitElements = document.elementsFromPoint(x, y);
+      for (const el of hitElements) {
+        if ((el.id === 'answer-reader' || el.id === 'file-preview-overlay' || el.id === 'workspace-drawer') && !el.hidden) return null;
+        const pane = el.classList?.contains('terminal-pane') ? el : el.closest?.('.terminal-pane');
+        if (pane && !pane.hidden) {
+          const hitSession = findSessionByPane(pane);
+          if (isSessionInteractive(hitSession)) return hitSession;
+        }
+      }
+      if (currentViewName === 'terminal' && !$('terminal')?.hidden && !window.AnswerReaderController?.isOpen?.() && !window.WorkspaceDrawer?.isPreviewOpen?.()) {
+        const stage = $('terminal')?.getBoundingClientRect();
+        if (stage && x >= stage.left && x <= stage.right && y >= stage.top && y <= stage.bottom) {
+          if (isSessionInteractive(active)) return active;
+        }
+      }
+      if (currentViewName === 'collab' && !$('collab-workspace')?.hidden) {
+        const host = $('collab-terminal-host');
+        const rect = host?.getBoundingClientRect();
+        if (rect && x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom) {
+          const visiblePane = host.querySelector(':scope > .terminal-pane:not([hidden])');
+          const hitSession = findSessionByPane(visiblePane);
+          if (isSessionInteractive(hitSession)) return hitSession;
+        }
+      }
+    }
+    return null;
+  };
+
+  const setDropHighlight = (session, count) => {
+    const nextPane = session?.pane || null;
+    if (activeDropPane && activeDropPane !== nextPane) {
+      activeDropPane.classList.remove('drag-over');
+      delete activeDropPane.dataset.dropHint;
+    }
+    activeDropPane = nextPane;
+    if (nextPane) {
+      nextPane.dataset.dropHint = count > 1 ? `松开添加 ${count} 个文件` : '松开添加到对话';
+      nextPane.classList.add('drag-over');
+    }
+  };
+
+  window.motion.onDragDrop((payload) => {
+    if (!payload || !payload.type) return;
+    if (payload.type === 'enter') {
+      pendingDropCount = Array.isArray(payload.paths) ? payload.paths.length : 0;
+      const target = resolveDropSession(payload.x, payload.y);
+      setDropHighlight(target, pendingDropCount);
+      return;
+    }
+    if (payload.type === 'over') {
+      const target = resolveDropSession(payload.x, payload.y);
+      setDropHighlight(target, pendingDropCount);
+      return;
+    }
+    if (payload.type === 'leave') {
+      pendingDropCount = 0;
+      clearDropHighlight();
+      return;
+    }
+    if (payload.type === 'drop') {
+      pendingDropCount = 0;
+      clearDropHighlight();
+      const paths = Array.isArray(payload.paths) ? payload.paths.filter(Boolean) : [];
+      if (!paths.length) return;
+      const target = resolveDropSession(payload.x, payload.y);
+      if (target) {
+        insertFilesIntoSession(target, paths);
+      } else if (currentViewName === 'terminal' && !active) {
+        showMotionToast?.('请先打开终端或 AI 对话再拖入文件', { tone: 'info', duration: 2200 });
+      }
+    }
+  });
+
+  window.addEventListener('blur', () => {
+    pendingDropCount = 0;
+    clearDropHighlight();
+  });
 }
 
 function ensureContextMenuBound() {
@@ -581,6 +913,9 @@ function ensureContextMenuBound() {
     } else if (action === 'paste') {
       if (!session.ended) await pasteClipboard(session);
       session.terminal.focus();
+    } else if (action === 'attach-file') {
+      if (!session.ended) await pickFilesForSession(session);
+      else session.terminal.focus();
     } else if (action === 'read' && selection) {
       showReader(session, selection);
     } else if (action === 'read-latest') {
@@ -626,6 +961,7 @@ function openTerminalContextMenu(session, event, selection) {
     setDisabled('copy', !selection);
     setDisabled('read', !selection);
     setDisabled('paste', session.ended);
+    setDisabled('attach-file', session.ended);
     setDisabled('open-explorer', !session.cwd);
     setDisabled('copy-cwd', !session.cwd);
     setDisabled('new-tab', sessions.size >= maxSessions);
@@ -1567,22 +1903,30 @@ function bindTerminalTools(session) {
     if (session.ended || session.disposed) return;
     event.preventDefault();
     if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
+    const types = Array.from(event.dataTransfer?.types || []);
+    if (types.includes(MOTION_FILE_PATH_MIME) || types.includes('Files') || types.includes('text/uri-list')) {
+      pane.dataset.dropHint = '松开添加到对话';
+    }
     pane.classList.add('drag-over');
   });
   pane.addEventListener('dragleave', (event) => {
-    if (!pane.contains(event.relatedTarget)) pane.classList.remove('drag-over');
+    if (!pane.contains(event.relatedTarget)) {
+      pane.classList.remove('drag-over');
+      delete pane.dataset.dropHint;
+    }
   });
   pane.addEventListener('dragend', () => {
     pane.classList.remove('drag-over');
+    delete pane.dataset.dropHint;
   });
   pane.addEventListener('drop', (event) => {
     pane.classList.remove('drag-over');
+    delete pane.dataset.dropHint;
     if (session.ended || session.disposed) return;
     event.preventDefault();
     const paths = extractDroppedPaths(event.dataTransfer);
     if (paths.length) {
-      pasteText(session, quoteTerminalPaths(paths));
-      terminal.focus();
+      insertFilesIntoSession(session, paths);
       return;
     }
     const plain = event.dataTransfer?.getData('text/plain');

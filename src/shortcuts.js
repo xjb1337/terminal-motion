@@ -6,6 +6,7 @@
   const SHORTCUT_DEFS = [
     { id: 'palette', group: '视图与导航', label: '打开命令面板', defaultCombo: 'Ctrl+Shift+K', keywords: 'command palette 命令面板' },
     { id: 'toggleSidebar', group: '视图与导航', label: '切换侧栏显示', defaultCombo: 'Ctrl+Shift+B', keywords: 'sidebar 侧栏' },
+    { id: 'toggleWorkspaceDrawer', group: '视图与导航', label: '切换工作区文件面板', defaultCombo: 'Ctrl+Shift+E', keywords: 'files explorer git diff drawer 工作区 文件 变更' },
     { id: 'openSettings', group: '视图与导航', label: '打开工作台设置', defaultCombo: 'Ctrl+,', keywords: 'settings preferences 设置' },
     { id: 'viewTerminal', group: '视图与导航', label: '切换到终端视图', defaultCombo: 'Ctrl+Alt+1', keywords: 'terminal view 终端' },
     { id: 'viewCollab', group: '视图与导航', label: '切换到多 CLI 协同', defaultCombo: 'Ctrl+Alt+2', keywords: 'collab 协同' },

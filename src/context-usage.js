@@ -519,6 +519,9 @@ function createContextUsageController({
     syncPinButtonUi();
 
     if (wantDocked) {
+      if (!currentlyDocked || dockHostEl.hidden) {
+        window.WorkspaceDrawer?.close?.();
+      }
       if (!currentlyDocked) {
         closePopover();
         clearPopoverInlinePosition();
@@ -557,6 +560,15 @@ function createContextUsageController({
       renderCapsule(session);
       if (isPopoverOpen()) renderPopover(session);
     }
+  }
+
+  function closeDock() {
+    if (isPinned) {
+      setPinned(false);
+    } else if (dockHostEl && (!dockHostEl.hidden || popoverEl?.dataset.docked === 'true')) {
+      syncDockMount(null);
+    }
+    closePopover();
   }
 
   function flashUpdatedIndicator() {
@@ -1526,6 +1538,7 @@ function createContextUsageController({
     onViewChanged,
     repositionPopover: positionPopover,
     closePopover,
+    closeDock,
   };
 }
 

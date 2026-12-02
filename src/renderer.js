@@ -395,6 +395,7 @@ function setActiveProject(dirPath, { expand = true } = {}) {
   syncProjectHeaders();
   renderProjectTree();
   refreshGitBranches([dirPath]);
+  window.WorkspaceDrawer?.onContextChanged?.();
 }
 
 function togglePinProject(dirPath) {
@@ -956,6 +957,7 @@ function syncShortcutTooltips() {
     if (el) el.title = `${prefix} (${MS.getDisplayBadge(actionId)})`;
   };
   setTitle('toggle-sidebar', '切换侧栏', 'toggleSidebar');
+  syncWorkspaceDrawerButtonTitle();
   setTitle('term-search-btn', '搜索终端', 'searchTerminal');
   setTitle('open-palette', '命令面板', 'palette');
   setTitle('workspace-settings', '设置', 'openSettings');
@@ -1007,6 +1009,7 @@ function setView(viewName) {
   if (!isTerminal) {
     terminalSearch.close();
     window.AnswerReaderController?.close({ restoreFocus: false });
+    window.WorkspaceDrawer?.closePreview?.();
     if (viewName === 'launchpad') {
       renderLaunchpad();
       syncSlidingIndicator(document.querySelector('.launchpad-filters'), { immediate: true });
@@ -2150,6 +2153,9 @@ const contextUsage = typeof createContextUsageController === 'function'
   })
   : null;
 
+$('term-attach-btn')?.addEventListener('click', () => {
+  if (active && !active.ended) pickFilesForSession(active);
+});
 $('term-search-btn').addEventListener('click', () => terminalSearch.open());
 $('term-clear-btn').addEventListener('click', () => {
   active?.terminal.clear();
@@ -2343,6 +2349,9 @@ function setSessionAgentState(session, nextState) {
   window.AnswerReaderController?.notifySessionState?.(session, nextState);
   if (session === active) {
     contextUsage?.onSessionStateChanged(session);
+  }
+  if (nextState === 'idle' || nextState === 'done' || nextState === 'attention') {
+    window.WorkspaceDrawer?.onContextChanged?.();
   }
 }
 
@@ -2545,6 +2554,7 @@ function updateSessionBadge() {
   const count = sessions.size;
   if ($('new-conv-btn')) $('new-conv-btn').disabled = count >= maxSessions;
   if ($('sidebar-new-conv-btn')) $('sidebar-new-conv-btn').disabled = count >= maxSessions;
+  if ($('term-attach-btn')) $('term-attach-btn').disabled = !active || Boolean(active.ended);
   if ($('term-search-btn')) $('term-search-btn').disabled = !active;
   if ($('term-clear-btn')) $('term-clear-btn').disabled = !active;
   if ($('read-answer-btn')) {
@@ -2600,13 +2610,16 @@ function selectSession(session) {
   syncProjectHeaders();
   renderProjectTree();
   contextUsage?.onActiveSessionChanged(session);
+  window.WorkspaceDrawer?.onContextChanged?.();
   if (session) {
     session.wrapper.scrollIntoView({ block: 'nearest', inline: 'nearest' });
     session.fit.fit();
     session.smoothCursor?.refresh(true);
     if (session.lazy) {
       session.lazyResumeBtn?.focus();
-    } else if (currentViewName === 'terminal' && !window.AnswerReaderController?.isOpen?.()) {
+    } else if (currentViewName === 'terminal'
+      && !window.AnswerReaderController?.isOpen?.()
+      && !window.WorkspaceDrawer?.isPreviewOpen?.()) {
       session.terminal.focus();
       terminalSearch.refresh({ scroll: true });
     }
@@ -3058,7 +3071,10 @@ async function startSessionProcess(session) {
     session.terminal.options.disableStdin = true;
   }
   syncSessionRowState(session);
-  if (session === active) renderSessionStatus(session);
+  if (session === active) {
+    updateSessionBadge();
+    renderSessionStatus(session);
+  }
   syncProjectHeaders();
   renderProjectTree();
   if (session === active && !session.disposed) {
@@ -3523,11 +3539,17 @@ window.motion.onExit(async (id, code) => {
     }
   }
 
-  if (session === active) renderSessionStatus(session);
+  if (session === active) {
+    updateSessionBadge();
+    renderSessionStatus(session);
+  }
   maybeNotifySession(session, nextState, { code });
   renderProjectTree();
   updateStatusBar();
   contextUsage?.onSessionStateChanged(session);
+  if (nextState === 'done') {
+    window.WorkspaceDrawer?.onContextChanged?.();
+  }
   if (!session.operation && session.target !== 'shell') {
     scheduleHistoryRefresh(600);
   }
@@ -3546,6 +3568,7 @@ if (typeof window.motion?.onFocusSession === 'function') {
 
 window.addEventListener('focus', () => {
   if (active && !$('terminal').hidden) clearSessionUnread(active);
+  window.WorkspaceDrawer?.onContextChanged?.();
 });
 
 new ResizeObserver(() => {
@@ -3801,6 +3824,33 @@ const commandPalette = createCommandPalette({
         run: () => chooseLaunch(null, activeProject || homeDir),
       },
       {
+        id: 'cmd:workspace-files',
+        kind: 'command',
+        group: '工作区操作',
+        label: '切换工作区文件面板',
+        shortcut: window.MotionShortcuts?.getDisplayBadge?.('toggleWorkspaceDrawer') || 'Ctrl⇧E',
+        icon: 'files',
+        keywords: 'workspace files explorer drawer tree 工作区 文件 面板',
+        run: () => {
+          setView('terminal');
+          window.WorkspaceDrawer?.toggle?.('files');
+          syncWorkspaceDrawerButtonState();
+        },
+      },
+      {
+        id: 'cmd:workspace-changes',
+        kind: 'command',
+        group: '工作区操作',
+        label: '查看 Git 工作区变更',
+        icon: 'gitDiff',
+        keywords: 'git diff changes status review 变更 改动 差异',
+        run: () => {
+          setView('terminal');
+          window.WorkspaceDrawer?.open?.('changes');
+          syncWorkspaceDrawerButtonState();
+        },
+      },
+      {
         id: 'cmd:next-attention',
         kind: 'command',
         group: '工作区操作',
@@ -3937,6 +3987,18 @@ const commandPalette = createCommandPalette({
 
     if (active) {
       items.push(
+        ...(!active.ended ? [{
+          id: 'term:attach-file',
+          kind: 'command',
+          group: '当前终端',
+          label: '添加文件到对话…',
+          icon: 'paperclip',
+          keywords: 'attach file path insert 添加 文件 附件 路径',
+          run: () => {
+            setView('terminal');
+            pickFilesForSession(active);
+          },
+        }] : []),
         {
           id: 'term:reader',
           kind: 'command',
@@ -4088,6 +4150,7 @@ async function refreshWorkspaceData() {
   }
 
   syncProjectHeaders();
+  window.WorkspaceDrawer?.onContextChanged?.();
   renderNewConvPopover();
   renderEmptyStateActions();
   renderProjectTree();
@@ -4216,8 +4279,14 @@ document.addEventListener('keydown', (event) => {
     return;
   }
 
-  // Esc returns from Settings / Launchpad back to Terminal view when no popover/input blocks it
+  // Esc closes file preview first, or returns from Settings / Launchpad back to Terminal view
   if (event.key === 'Escape' && !event.ctrlKey && !event.altKey && !event.shiftKey && !commandPalette.isOpen()) {
+    if (window.WorkspaceDrawer?.isPreviewOpen?.() && !document.querySelector('[popover]:popover-open')) {
+      event.preventDefault();
+      event.stopPropagation();
+      window.WorkspaceDrawer.closePreview();
+      return;
+    }
     if ((currentViewName === 'settings' || currentViewName === 'launchpad') && !inTextInput) {
       if (!document.querySelector('[popover]:popover-open')) {
         event.preventDefault();
@@ -4246,6 +4315,13 @@ document.addEventListener('keydown', (event) => {
   if (match('toggleSidebar') || (event.ctrlKey && !event.shiftKey && !event.altKey && key === 'b' && !inXterm && !inTextInput)) {
     event.preventDefault();
     toggleSidebar();
+    return;
+  }
+
+  // Workspace Files & Git Changes Drawer toggle
+  if (match('toggleWorkspaceDrawer')) {
+    event.preventDefault();
+    toggleWorkspaceDrawerFromUi();
     return;
   }
 
@@ -4352,8 +4428,59 @@ document.addEventListener('keydown', (event) => {
   }
 });
 
+/* Workspace Files & Git Changes Drawer Integration */
+let workspaceChangesCount = 0;
+
+function syncWorkspaceDrawerButtonTitle() {
+  const btn = $('workspace-drawer-btn');
+  if (!btn) return;
+  const badge = window.MotionShortcuts?.getDisplayBadge?.('toggleWorkspaceDrawer') || 'Ctrl⇧E';
+  btn.title = workspaceChangesCount > 0
+    ? `工作区文件与变更 · ${workspaceChangesCount} 项改动 (${badge})`
+    : `工作区文件与变更 (${badge})`;
+}
+
+function syncWorkspaceDrawerButtonState() {
+  const btn = $('workspace-drawer-btn');
+  if (!btn) return;
+  const drawerEl = $('workspace-drawer');
+  const open = typeof window.WorkspaceDrawer?.isOpen === 'function'
+    ? Boolean(window.WorkspaceDrawer.isOpen())
+    : Boolean(drawerEl && !drawerEl.hidden);
+  btn.setAttribute('aria-pressed', String(open));
+}
+
+function updateWorkspaceChangesBadge(count) {
+  const n = Number.isFinite(Number(count)) ? Math.max(0, Math.floor(Number(count))) : 0;
+  workspaceChangesCount = n;
+  const badgeEl = $('workspace-changes-badge');
+  if (badgeEl) {
+    badgeEl.hidden = n <= 0;
+    badgeEl.textContent = n > 99 ? '99+' : (n > 0 ? String(n) : '');
+  }
+  syncWorkspaceDrawerButtonTitle();
+}
+
+function toggleWorkspaceDrawerFromUi() {
+  const switchingView = currentViewName !== 'terminal';
+  setView('terminal');
+  if (switchingView && window.WorkspaceDrawer?.isOpen?.()) {
+    window.WorkspaceDrawer?.open?.();
+  } else {
+    window.WorkspaceDrawer?.toggle?.();
+  }
+  syncWorkspaceDrawerButtonState();
+}
+
 /* Event Bindings */
 $('toggle-sidebar').addEventListener('click', toggleSidebar);
+$('workspace-drawer-btn')?.addEventListener('click', toggleWorkspaceDrawerFromUi);
+if ($('workspace-drawer') && typeof MutationObserver === 'function') {
+  new MutationObserver(syncWorkspaceDrawerButtonState).observe($('workspace-drawer'), {
+    attributes: true,
+    attributeFilter: ['hidden'],
+  });
+}
 $('attention-jump-btn')?.addEventListener('click', jumpToNextAttentionSession);
 $('new-conv-btn')?.addEventListener('click', (event) => {
   if (event.shiftKey) {
@@ -4491,6 +4618,7 @@ applyAppearance();
 syncShortcutTooltips();
 initGlassSheen();
 initSlidingIndicators();
+initNativeFileDrop();
 updateSessionBadge();
 updateAttentionIndicator();
 hydrateAppInfo();
@@ -4527,11 +4655,34 @@ window.collabUI?.init({
     session.terminal.clear();
     session.terminal.focus();
   },
+  attachFilesToSession: (session) => pickFilesForSession(session),
   closeSession: (session) => removeSession(session),
   toast: (message, opts) => showMotionToast(message, opts),
   setView,
   getCurrentView: () => currentViewName,
   shortDirName,
 });
+window.WorkspaceDrawer?.init?.({
+  getActiveSession: () => active,
+  getActiveProject: () => activeProject || homeDir,
+  getCurrentView: () => currentViewName,
+  insertFiles: (items) => (active ? insertFilesIntoSession(active, items) : false),
+  sendPromptToSession: (session, text) => {
+    const target = session || active;
+    if (!target || target.lazy || !isSessionInteractive(target)) return false;
+    const clean = String(text || '').replace(/\r\n?/g, '\n').trim();
+    if (!clean) return false;
+    setView('terminal');
+    if (active !== target) selectSession(target);
+    sendInput(target, `${clean}\r`);
+    target.terminal?.focus();
+    return true;
+  },
+  closeUsageDock: () => contextUsage?.closeDock?.(),
+  toast: (msg, opts) => showMotionToast(msg, opts),
+  onBadgeCountChange: (count) => updateWorkspaceChangesBadge(count),
+});
+syncWorkspaceDrawerButtonState();
+syncWorkspaceDrawerButtonTitle();
 refreshWorkspaceData();
 refreshCatalog();

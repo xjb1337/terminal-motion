@@ -24,6 +24,7 @@
   <script defer src="terminal-tools.js"></script>
   <script defer src="context-usage.js"></script>
   <script defer src="collab-ui.js"></script>
+  <script defer src="workspace-drawer.js"></script>
   <script defer src="renderer.js"></script>
 </head>
 <body>
@@ -66,6 +67,13 @@
           </span>
         </button>
 
+        <button id="workspace-drawer-btn" class="icon-btn topbar-btn" type="button" aria-pressed="false" aria-label="工作区文件与变更" title="工作区文件与变更 (Ctrl+Shift+E)">
+          <span data-ui-icon="files" data-size="14"></span>
+          <span id="workspace-changes-badge" class="topbar-badge" aria-hidden="true" hidden></span>
+        </button>
+        <button id="term-attach-btn" class="icon-btn topbar-btn" type="button" aria-label="添加文件" title="添加文件到当前终端" disabled>
+          <span data-ui-icon="paperclip" data-size="14"></span>
+        </button>
         <button id="read-answer-btn" class="icon-btn topbar-btn" type="button" aria-label="沉浸阅读" title="阅读最近输出或选中文本" disabled>
           <span data-ui-icon="reader" data-size="14"></span>
         </button>
@@ -186,6 +194,8 @@
           <span id="scroll-bottom-label">回到底部</span>
         </button>
         <aside id="usage-dock-host" class="usage-dock-host" aria-label="实时上下文面板" hidden></aside>
+        <div id="workspace-drawer-resizer" class="workspace-drawer-resizer" role="separator" aria-orientation="vertical" aria-label="调整工作区面板宽度" tabindex="0" hidden></div>
+        <aside id="workspace-drawer" class="workspace-drawer" aria-label="工作区文件与变更" hidden></aside>
 
         <!-- In-page Immersive Rich Answer Reader -->
         <section id="answer-reader" class="answer-reader" aria-label="沉浸阅读视图" hidden>
@@ -219,6 +229,7 @@
             <pre id="reader-raw" class="reader-raw mono" tabindex="0" hidden></pre>
           </div>
         </section>
+        <section id="file-preview-overlay" class="file-preview-overlay" aria-label="文件与变更预览" hidden></section>
 
         <div id="terminal-empty" class="terminal-empty">
           <div class="empty-card glass-sheen">
@@ -318,6 +329,9 @@
           <div class="collab-term-actions">
             <button type="button" id="collab-term-launch" class="button primary mini" hidden>启动终端</button>
             <button type="button" id="collab-term-popout" class="button ghost mini" hidden>在终端页打开</button>
+            <button type="button" id="collab-term-attach" class="icon-btn mini" aria-label="添加文件" title="添加文件到当前终端" hidden>
+              <span data-ui-icon="paperclip" data-size="13"></span>
+            </button>
             <button type="button" id="collab-term-clear" class="icon-btn mini" aria-label="清空当前终端" title="清空屏幕" hidden>
               <span data-ui-icon="clear" data-size="13"></span>
             </button>
@@ -653,6 +667,9 @@
     <button type="button" class="popover-item" role="menuitem" data-context-action="paste">
       <span class="popover-item-left"><span class="menu-item-icon" data-ui-icon="paste" data-size="13"></span><span>粘贴</span></span>
       <kbd class="keycap">Ctrl⇧V</kbd>
+    </button>
+    <button type="button" class="popover-item" role="menuitem" data-context-action="attach-file">
+      <span class="popover-item-left"><span class="menu-item-icon" data-ui-icon="paperclip" data-size="13"></span><span>添加文件…</span></span>
     </button>
     <button type="button" class="popover-item" role="menuitem" data-context-action="read">
       <span class="popover-item-left"><span class="menu-item-icon" data-ui-icon="reader" data-size="13"></span><span>阅读选区</span></span>

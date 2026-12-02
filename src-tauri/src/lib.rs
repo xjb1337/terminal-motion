@@ -10,6 +10,7 @@ pub mod pty;
 pub mod resources;
 pub mod window_state;
 pub mod workspace;
+pub mod workspace_files;
 
 use cli_catalog::{CatalogItemResponse, CLI_CATALOG};
 use context_usage::{
@@ -33,7 +34,10 @@ use std::sync::Mutex;
 use std::time::Duration;
 use tauri::webview::PageLoadEvent;
 use tauri::window::Color;
-use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, State, Theme, UserAttentionType, WindowEvent};
+use tauri::{
+    AppHandle, DragDropEvent, Emitter, LogicalPosition, LogicalSize, Manager, State, Theme,
+    UserAttentionType, WindowEvent,
+};
 use tauri_plugin_dialog::DialogExt;
 use window_state::{
     app_data_dir, apply_windows_backdrop, apply_windows_styling, apply_windows_theme,
@@ -388,6 +392,83 @@ async fn motion_pick_directory(app: AppHandle, default_path: String) -> Result<V
 }
 
 #[tauri::command]
+async fn motion_pick_files(app: AppHandle, default_path: String) -> Result<Value, String> {
+    let start_dir = if is_directory(&default_path) {
+        PathBuf::from(default_path)
+    } else {
+        PathBuf::from(home_dir())
+    };
+    let picked = tokio::task::spawn_blocking(move || {
+        app.dialog()
+            .file()
+            .set_title("添加文件到对话")
+            .set_directory(start_dir)
+            .blocking_pick_files()
+    })
+    .await
+    .map_err(|_| "无法打开文件选择框。".to_string())?;
+
+    let paths: Vec<String> = picked
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|fp| fp.into_path().ok())
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect();
+
+    if paths.is_empty() {
+        Ok(json!({ "canceled": true, "paths": [] }))
+    } else {
+        Ok(json!({ "canceled": false, "paths": paths }))
+    }
+}
+
+fn drag_drop_event_payload(event: &DragDropEvent, scale: f64) -> Option<Value> {
+    let safe_scale = if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
+    };
+    match event {
+        DragDropEvent::Enter { paths, position } => {
+            let logical = position.to_logical::<f64>(safe_scale);
+            let list: Vec<String> = paths
+                .iter()
+                .map(|p| p.to_string_lossy().into_owned())
+                .collect();
+            Some(json!({
+                "type": "enter",
+                "paths": list,
+                "x": logical.x,
+                "y": logical.y
+            }))
+        }
+        DragDropEvent::Over { position } => {
+            let logical = position.to_logical::<f64>(safe_scale);
+            Some(json!({
+                "type": "over",
+                "x": logical.x,
+                "y": logical.y
+            }))
+        }
+        DragDropEvent::Drop { paths, position } => {
+            let logical = position.to_logical::<f64>(safe_scale);
+            let list: Vec<String> = paths
+                .iter()
+                .map(|p| p.to_string_lossy().into_owned())
+                .collect();
+            Some(json!({
+                "type": "drop",
+                "paths": list,
+                "x": logical.x,
+                "y": logical.y
+            }))
+        }
+        DragDropEvent::Leave => Some(json!({ "type": "leave" })),
+        _ => None,
+    }
+}
+
+#[tauri::command]
 async fn motion_workspace(
     state: State<'_, AppState>,
     action: String,
@@ -470,6 +551,57 @@ async fn motion_workspace(
         Ok(value) => Ok(json!({ "value": value })),
         Err(error) => Ok(json!({ "error": error })),
     }
+}
+
+#[tauri::command]
+async fn motion_list_dir(
+    root_dir: String,
+    rel_dir: String,
+) -> Result<workspace_files::ListDirResponse, String> {
+    tokio::task::spawn_blocking(move || workspace_files::list_dir(&root_dir, &rel_dir))
+        .await
+        .map_err(|_| "读取工作区目录失败。".to_string())
+}
+
+#[tauri::command]
+async fn motion_search_files(
+    root_dir: String,
+    query: String,
+    limit: Option<usize>,
+) -> Result<workspace_files::SearchFilesResponse, String> {
+    tokio::task::spawn_blocking(move || workspace_files::search_files(&root_dir, &query, limit))
+        .await
+        .map_err(|_| "搜索工作区文件失败。".to_string())
+}
+
+#[tauri::command]
+async fn motion_read_file_preview(
+    root_dir: String,
+    rel_path: String,
+) -> Result<workspace_files::FilePreviewResponse, String> {
+    tokio::task::spawn_blocking(move || workspace_files::read_file_preview(&root_dir, &rel_path))
+        .await
+        .map_err(|_| "读取文件预览失败。".to_string())
+}
+
+#[tauri::command]
+async fn motion_git_changes(
+    state: State<'_, AppState>,
+    root_dir: String,
+) -> Result<workspace_files::GitChangesResponse, String> {
+    let (git, env) = resolve_git_env(&state).await;
+    Ok(workspace_files::git_changes(git.as_deref(), &root_dir, Some(&env)).await)
+}
+
+#[tauri::command]
+async fn motion_git_diff(
+    state: State<'_, AppState>,
+    root_dir: String,
+    rel_path: String,
+    scope: String,
+) -> Result<workspace_files::GitDiffResponse, String> {
+    let (git, env) = resolve_git_env(&state).await;
+    Ok(workspace_files::git_diff(git.as_deref(), &root_dir, &rel_path, &scope, Some(&env)).await)
 }
 
 #[tauri::command]
@@ -1276,6 +1408,12 @@ pub fn run() {
                                 }
                             }
                         }
+                        WindowEvent::DragDrop(drag_event) => {
+                            let scale = win_clone.scale_factor().unwrap_or(1.0);
+                            if let Some(payload) = drag_drop_event_payload(drag_event, scale) {
+                                let _ = win_clone.emit("motion:drag-drop", payload);
+                            }
+                        }
                         WindowEvent::CloseRequested { .. } => {
                             let is_max = win_clone.is_maximized().unwrap_or(false);
                             let is_min = win_clone.is_minimized().unwrap_or(false);
@@ -1325,6 +1463,7 @@ pub fn run() {
             motion_unwatch_context_usage,
             motion_git_branches,
             motion_pick_directory,
+            motion_pick_files,
             motion_workspace,
             motion_start,
             motion_input,
@@ -1341,6 +1480,11 @@ pub fn run() {
             motion_editors,
             motion_open_dir_in_explorer,
             motion_open_dir_in_editor,
+            motion_list_dir,
+            motion_search_files,
+            motion_read_file_preview,
+            motion_git_changes,
+            motion_git_diff,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Terminal Motion");
@@ -1441,5 +1585,33 @@ mod tests {
         assert!(codex.groups.get("Instructions & Config").unwrap().as_array().unwrap().iter().any(|v| v == "AGENTS.md"));
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn converts_drag_drop_events_with_logical_coordinates() {
+        let enter = DragDropEvent::Enter {
+            paths: vec![PathBuf::from(r"E:\terminal\src\renderer.js")],
+            position: tauri::PhysicalPosition::new(300.0, 150.0),
+        };
+        let payload = drag_drop_event_payload(&enter, 1.5).expect("enter payload");
+        assert_eq!(payload["type"], "enter");
+        assert_eq!(payload["paths"][0], r"E:\terminal\src\renderer.js");
+        assert!((payload["x"].as_f64().unwrap() - 200.0).abs() < 1e-6);
+        assert!((payload["y"].as_f64().unwrap() - 100.0).abs() < 1e-6);
+
+        let drop_ev = DragDropEvent::Drop {
+            paths: vec![
+                PathBuf::from(r"E:\a.png"),
+                PathBuf::from(r"E:\with space\b.md"),
+            ],
+            position: tauri::PhysicalPosition::new(400.0, 200.0),
+        };
+        let drop_payload = drag_drop_event_payload(&drop_ev, 0.0).expect("drop payload");
+        assert_eq!(drop_payload["type"], "drop");
+        assert_eq!(drop_payload["paths"].as_array().unwrap().len(), 2);
+        assert!((drop_payload["x"].as_f64().unwrap() - 400.0).abs() < 1e-6);
+
+        let leave_payload = drag_drop_event_payload(&DragDropEvent::Leave, 1.0).expect("leave");
+        assert_eq!(leave_payload["type"], "leave");
     }
 }

@@ -1341,6 +1341,7 @@
     const cwdEl = $id('collab-term-cwd');
     const launchBtn = $id('collab-term-launch');
     const popoutBtn = $id('collab-term-popout');
+    const attachBtn = $id('collab-term-attach');
     const clearBtn = $id('collab-term-clear');
 
     if (!host || !mainTerminals) return;
@@ -1372,6 +1373,7 @@
       if (cwdEl) cwdEl.textContent = '';
       if (launchBtn) launchBtn.hidden = true;
       if (popoutBtn) popoutBtn.hidden = true;
+      if (attachBtn) attachBtn.hidden = true;
       if (clearBtn) clearBtn.hidden = true;
       if (emptyOverlay) emptyOverlay.hidden = false;
       if (emptyMsg) emptyMsg.textContent = '新建或选择一个协同任务后，可在此直接操作各 CLI 终端。';
@@ -1414,6 +1416,7 @@
       if (launchBtn) launchBtn.hidden = !selectedSession.ended;
       if (launchBtn && selectedSession.ended) launchBtn.textContent = '重启终端';
       if (popoutBtn) popoutBtn.hidden = false;
+      if (attachBtn) attachBtn.hidden = Boolean(selectedSession.ended);
       if (clearBtn) clearBtn.hidden = false;
       requestAnimationFrame(() => {
         api.fitSession(selectedSession);
@@ -1435,6 +1438,7 @@
         launchBtn.textContent = '启动终端';
       }
       if (popoutBtn) popoutBtn.hidden = true;
+      if (attachBtn) attachBtn.hidden = true;
       if (clearBtn) clearBtn.hidden = true;
     }
   }
@@ -1528,6 +1532,11 @@
       const task = activeTask();
       const session = task ? api.getSession(task.id, selectedMemberId) : null;
       if (session) api.selectInTerminalView(session);
+    });
+    $id('collab-term-attach')?.addEventListener('click', () => {
+      const task = activeTask();
+      const session = task ? api.getSession(task.id, selectedMemberId) : null;
+      if (session && !session.ended) api.attachFilesToSession?.(session);
     });
     $id('collab-term-clear')?.addEventListener('click', () => {
       const task = activeTask();
