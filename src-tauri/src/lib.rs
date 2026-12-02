@@ -863,8 +863,92 @@ fn normalize_local_path(path: PathBuf) -> PathBuf {
     }
 }
 
+fn decode_percent_utf8(input: &str) -> Option<String> {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hi = (bytes[i + 1] as char).to_digit(16);
+            let lo = (bytes[i + 2] as char).to_digit(16);
+            if let (Some(h), Some(l)) = (hi, lo) {
+                let val = ((h << 4) | l) as u8;
+                if val == 0 {
+                    return None;
+                }
+                out.push(val);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8(out).ok()
+}
+
+fn decode_file_uri(raw: &str) -> Option<String> {
+    let prefix = raw.get(..7)?;
+    if !prefix.eq_ignore_ascii_case("file://") {
+        return None;
+    }
+    let rest = &raw[7..];
+    // Strip URL fragment (#L10-L20) and query (?...)
+    let without_frag = rest.split(['#', '?']).next().unwrap_or("");
+    if without_frag.is_empty() {
+        return None;
+    }
+    let decoded = decode_percent_utf8(without_frag)?;
+    if decoded.chars().any(|c| c.is_control()) {
+        return None;
+    }
+
+    // file:///E:/foo/bar or file://localhost/E:/foo/bar or file://server/share/file
+    let path_str = if let Some(after_slash) = decoded.strip_prefix('/') {
+        // Windows drive letter path: /E:/... -> E:/...
+        let b = after_slash.as_bytes();
+        if b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':' {
+            after_slash.to_string()
+        } else {
+            decoded
+        }
+    } else if decoded.len() >= 10 && decoded[..10].eq_ignore_ascii_case("localhost/") {
+        let after_host = &decoded[10..];
+        let b = after_host.as_bytes();
+        if b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':' {
+            after_host.to_string()
+        } else {
+            format!("/{after_host}")
+        }
+    } else {
+        // UNC path: file://server/share/path -> \\server\share\path
+        format!(r"\\{}", decoded.replace('/', r"\"))
+    };
+
+    if path_str.trim().is_empty() {
+        None
+    } else {
+        Some(path_str)
+    }
+}
+
 fn resolve_target_path(raw: &str, cwd: Option<&str>) -> Option<PathBuf> {
-    let cleaned = raw.trim().trim_matches(|c| c == '"' || c == '\'').trim();
+    let cleaned_raw = raw.trim().trim_matches(|c| c == '"' || c == '\'').trim();
+    if cleaned_raw.is_empty() || cleaned_raw.chars().any(|c| c.is_control()) {
+        return None;
+    }
+
+    let decoded_storage: String;
+    let cleaned = if cleaned_raw
+        .get(..7)
+        .is_some_and(|p| p.eq_ignore_ascii_case("file://"))
+    {
+        decoded_storage = decode_file_uri(cleaned_raw)?;
+        decoded_storage.trim()
+    } else {
+        cleaned_raw
+    };
+
     if cleaned.is_empty() || cleaned.chars().any(|c| c.is_control()) {
         return None;
     }
@@ -932,6 +1016,18 @@ fn shell_open_target(target: &str) -> Result<(), String> {
 #[cfg(not(windows))]
 fn shell_open_target(_target: &str) -> Result<(), String> {
     Err("当前系统暂不支持此操作".to_string())
+}
+
+/// Binary executable/package types that should always be revealed in Explorer
+/// instead of being opened in a code editor or executed directly.
+fn is_binary_executable(path: &Path) -> bool {
+    const BINARY_EXES: &[&str] = &[
+        "exe", "com", "scr", "pif", "cpl", "msi", "msp", "msc", "lnk",
+        "application", "appref-ms", "appx", "appxbundle", "msix", "msixbundle",
+    ];
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| BINARY_EXES.iter().any(|b| ext.eq_ignore_ascii_case(b)))
 }
 
 /// File types that Windows runs (or hands to a script host) instead of just displaying.
@@ -1093,6 +1189,22 @@ async fn motion_open_target(
     }
 
     if resolved.is_file() {
+        if is_binary_executable(&resolved) {
+            let target_file = resolved.clone();
+            let opened = tokio::task::spawn_blocking(move || reveal_in_explorer(&target_file))
+                .await
+                .map_err(|_| "无法在资源管理器中定位文件".to_string())?;
+            return match opened {
+                Ok(()) => Ok(json!({
+                    "ok": true,
+                    "openedWith": "explorer",
+                    "revealed": true,
+                    "path": resolved_str
+                })),
+                Err(error) => Ok(json!({ "ok": false, "error": error })),
+            };
+        }
+
         let env = state.env_cache.terminal_environment(false).await;
         let editor = find_cli("cursor", &env)
             .map(|p| ("cursor", p))
@@ -1541,6 +1653,34 @@ mod tests {
         assert_eq!(resolved, base.join("sub/file.rs"));
         assert!(resolve_target_path("   ", Some(&base_str)).is_none());
         assert!(resolve_target_path("bad\x00path", Some(&base_str)).is_none());
+
+        let file_uri = resolve_target_path(
+            "file:///E:/terminal/dist/tauri/Terminal%20Motion-win32-x64/TerminalMotion.exe",
+            Some(&base_str),
+        )
+        .unwrap();
+        assert_eq!(
+            file_uri,
+            PathBuf::from("E:/terminal/dist/tauri/Terminal Motion-win32-x64/TerminalMotion.exe")
+        );
+
+        let with_frag = resolve_target_path(
+            "file:///E:/terminal/src/renderer.js#L10-L20",
+            Some(&base_str),
+        )
+        .unwrap();
+        assert_eq!(with_frag, PathBuf::from("E:/terminal/src/renderer.js"));
+
+        let cjk_uri = resolve_target_path(
+            "file://localhost/E:/%E6%B5%8B%E8%AF%95%20%E7%9B%AE%E5%BD%95/a.md",
+            Some(&base_str),
+        )
+        .unwrap();
+        assert_eq!(cjk_uri, PathBuf::from("E:/测试 目录/a.md"));
+
+        assert!(resolve_target_path("file:///E:/bad%00path.txt", Some(&base_str)).is_none());
+        assert!(is_binary_executable(Path::new(r"E:\a\TerminalMotion.exe")));
+        assert!(!is_binary_executable(Path::new(r"E:\a\script.ps1")));
     }
 
     #[test]

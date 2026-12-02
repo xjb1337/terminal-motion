@@ -1227,6 +1227,101 @@ const bindTerminalLinks = (() => {
     return rest ? end + rest[0].length : end;
   }
 
+  const SPACED_PATH_SEG_STOP = /[\s"'`<>|?*\x00-\x1f\x7f\u3000-\u303f\uff00-\uffef]/;
+
+  function segmentLooksLikeDirectory(token) {
+    if (!token || (!token.includes('/') && !token.includes('\\'))) return false;
+    const cleaned = token.replace(/[\\/]+$/, '');
+    const lastSeg = cleaned.split(/[\\/]/).pop() || '';
+    if (!lastSeg || lastSeg === '.' || lastSeg === '..') return false;
+    return !hasFileExtension(lastSeg, false) && !isKnownRootFile(lastSeg);
+  }
+
+  function extendSpacedWinPathRight(text, start, initialEnd) {
+    let end = initialEnd;
+    for (let step = 0; step < 4; step += 1) {
+      const current = text.slice(start, end);
+      if (!segmentLooksLikeDirectory(current)) break;
+      if (text[end] !== ' ') break;
+      let nextEnd = end + 1;
+      if (nextEnd >= text.length || SPACED_PATH_SEG_STOP.test(text[nextEnd])) break;
+      while (nextEnd < text.length && !SPACED_PATH_SEG_STOP.test(text[nextEnd])) {
+        nextEnd += 1;
+      }
+      const nextToken = text.slice(end + 1, nextEnd);
+      if (!nextToken || /^[A-Za-z]:[\\/]/.test(nextToken) || nextToken.includes('://')) break;
+      const cleanedNext = trimBalancedClosing(nextToken, PATH_TRAILING_PUNCT);
+      const parsedNext = parsePathLocation(cleanedNext);
+      const continuesPath = nextToken.includes('/')
+        || nextToken.includes('\\')
+        || hasFileExtension(parsedNext.filePath, false)
+        || isKnownRootFile(parsedNext.filePath);
+      if (!continuesPath) break;
+      end = nextEnd;
+    }
+    return end;
+  }
+
+  function extendSpacedPathLeft(text, initialStart, occupied) {
+    let start = initialStart;
+    for (let step = 0; step < 4; step += 1) {
+      if (start < 2 || text[start - 1] !== ' ') break;
+      let prevStart = start - 1;
+      while (prevStart > 0 && !SPACED_PATH_SEG_STOP.test(text[prevStart - 1])) {
+        prevStart -= 1;
+      }
+      const prevToken = text.slice(prevStart, start - 1);
+      if (!prevToken || prevToken.includes('://')) break;
+      if (!segmentLooksLikeDirectory(prevToken)) break;
+      if (overlapsAny(occupied, prevStart, start - 1)) break;
+      const before = prevStart > 0 ? text[prevStart - 1] : '';
+      const isWinPrefix = /^[A-Za-z]:[\\/]/.test(prevToken);
+      if (isWinPrefix) {
+        if (before && /[A-Za-z0-9_/@\\]/.test(before)) break;
+        start = prevStart;
+        break;
+      }
+      if (!isPathStartBoundary(before)) break;
+      start = prevStart;
+    }
+    return start;
+  }
+
+  function parseOscLinkUri(rawUri) {
+    const uri = String(rawUri || '').trim();
+    if (!uri) return null;
+    if (/^https?:\/\//i.test(uri)) {
+      if (!VALID_HTTP_HOST.test(uri)) return null;
+      return { kind: 'url', target: uri, text: uri };
+    }
+    if (/^file:\/\//i.test(uri)) {
+      let target = uri;
+      let line;
+      let col;
+      const hashIdx = target.indexOf('#');
+      if (hashIdx >= 0) {
+        const frag = target.slice(hashIdx + 1);
+        const lineMatch = frag.match(/^L?(\d+)(?:C(\d+))?(?:-L?\d+(?:C\d+)?)?$/i);
+        if (lineMatch) {
+          const parsedLine = Number(lineMatch[1]);
+          if (parsedLine >= 1 && parsedLine <= MAX_LINE_NUMBER) line = parsedLine;
+          if (lineMatch[2]) {
+            const parsedCol = Number(lineMatch[2]);
+            if (parsedCol >= 1 && parsedCol <= MAX_COL_NUMBER) col = parsedCol;
+          }
+        }
+        target = target.slice(0, hashIdx);
+      }
+      const queryIdx = target.indexOf('?');
+      if (queryIdx >= 0) {
+        target = target.slice(0, queryIdx);
+      }
+      if (!target || target.length <= 7) return null;
+      return { kind: 'file', target, text: uri, line, col };
+    }
+    return null;
+  }
+
   function parsePathLocation(token) {
     let match = token.match(/:(\d+):(\d+)$/);
     if (match) {
@@ -1388,13 +1483,14 @@ const bindTerminalLinks = (() => {
       });
     }
 
-    // 3. Unquoted Windows absolute paths
+    // 3. Unquoted Windows absolute paths (also supports spaces inside intermediate directory segments)
     WIN_PATH_REGEX.lastIndex = 0;
     while ((match = WIN_PATH_REGEX.exec(text)) !== null) {
       const start = match.index;
       const prevCh = start > 0 ? text[start - 1] : '';
       if (prevCh && /[A-Za-z0-9_/@\\]/.test(prevCh)) continue;
-      const rawEnd = extendSpacedParenLocation(text, start, start + match[0].length);
+      const spacedEnd = extendSpacedWinPathRight(text, start, start + match[0].length);
+      const rawEnd = extendSpacedParenLocation(text, start, spacedEnd);
       const raw = text.slice(start, rawEnd);
       const cleaned = trimBalancedClosing(raw, PATH_TRAILING_PUNCT);
       if (!cleaned || cleaned.length <= 3) continue;
@@ -1412,22 +1508,33 @@ const bindTerminalLinks = (() => {
         line: parsed.line,
         col: parsed.col,
       });
+      if (end > WIN_PATH_REGEX.lastIndex) {
+        WIN_PATH_REGEX.lastIndex = end;
+      }
     }
 
-    // 4. Relative paths with '/' or '\'
+    // 4. Relative paths with '/' or '\' (supports extending left across spaced directory segments)
     REL_PATH_REGEX.lastIndex = 0;
     while ((match = REL_PATH_REGEX.exec(text)) !== null) {
-      const start = match.index;
+      let start = match.index;
       const prevCh = start > 0 ? text[start - 1] : '';
       if (!isPathStartBoundary(prevCh)) continue;
       const rawEnd = extendSpacedParenLocation(text, start, start + match[0].length);
+      const rawBase = text.slice(start, rawEnd);
+      const cleanedBase = trimBalancedClosing(rawBase, PATH_TRAILING_PUNCT);
+      if (!cleanedBase) continue;
+      const parsedBase = parsePathLocation(cleanedBase);
+      if (!isValidRelativePath(parsedBase.filePath, parsedBase.line != null)) continue;
+
+      start = extendSpacedPathLeft(text, start, occupied);
       const raw = text.slice(start, rawEnd);
       const cleaned = trimBalancedClosing(raw, PATH_TRAILING_PUNCT);
       if (!cleaned) continue;
       const end = start + cleaned.length;
       if (overlapsAny(occupied, start, end)) continue;
       const parsed = parsePathLocation(cleaned);
-      if (!isValidRelativePath(parsed.filePath, parsed.line != null)) continue;
+      const isWinAbs = /^[A-Za-z]:[\\/]/.test(parsed.filePath);
+      if (!isWinAbs && !isValidRelativePath(parsed.filePath, parsed.line != null)) continue;
       occupied.push([start, end]);
       links.push({
         start,
@@ -1660,6 +1767,30 @@ const bindTerminalLinks = (() => {
       },
     };
 
+    if (terminal.options) {
+      terminal.options.linkHandler = {
+        allowNonHttpProtocols: true,
+        activate(event, uri) {
+          const parsed = parseOscLinkUri(uri);
+          if (!parsed) return;
+          return activateTerminalLink(session, parsed, event);
+        },
+        hover(event, uri, range) {
+          if (session.disposed) return;
+          const parsed = parseOscLinkUri(uri);
+          if (!parsed) return;
+          ctrlKeyHeld = Boolean(event?.ctrlKey || event?.metaKey);
+          const oscLink = { text: uri, range };
+          showTooltip(session, oscLink, event, parsed.kind);
+        },
+        leave() {
+          if (activeHover && activeHover.session === session) {
+            scheduleHideTooltip(session, activeHover.link);
+          }
+        },
+      };
+    }
+
     let disposable = null;
     try {
       disposable = terminal.registerLinkProvider(provider);
@@ -1680,6 +1811,9 @@ const bindTerminalLinks = (() => {
         clearActiveHover(session);
         pane.removeEventListener('mouseleave', handleLeave);
         pane.removeEventListener('wheel', handleWheel);
+        if (terminal.options) {
+          try { terminal.options.linkHandler = null; } catch { /* ignore */ }
+        }
         if (disposable) {
           try { disposable.dispose?.(); } catch { /* ignore */ }
           disposable = null;
